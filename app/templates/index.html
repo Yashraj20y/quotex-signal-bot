@@ -368,6 +368,11 @@
       <button id="soundToggle" title="Toggle alert chime">Sound: On</button>
       <button id="scanSelectedBtn" class="primary">Scan Selected Pair</button>
       <button id="scanAllBtn" class="secondary">Scan All Pairs</button>
+      {% if auth_enabled %}
+      <form method="post" action="/logout" style="margin:0;">
+        <button type="submit" class="secondary" title="Lock dashboard">Lock</button>
+      </form>
+      {% endif %}
     </div>
   </header>
 
@@ -926,6 +931,10 @@
 
       try {
         const res = await fetch(`/api/scan?${params.toString()}`);
+        if (res.status === 401) {
+          window.location.href = "/login";
+          return;
+        }
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Scan failed");
 

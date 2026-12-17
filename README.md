@@ -47,11 +47,22 @@ $env:TELEGRAM_CHAT_ID="your_chat_id"
 python bot.py watch --timeframe 1m --interval 60 --notify
 ```
 
+## Dashboard Password Protection
+
+Local `.env` file me `DASHBOARD_PASSWORD` set karne par web dashboard password-protected ho jata hai (`.env` file `.gitignore` me hai, isliye password GitHub par upload nahi hota):
+
+```powershell
+# PowerShell me .env setup:
+Copy-Item .env.example .env
+# Phir .env me DASHBOARD_PASSWORD=yash10 set karein
+```
+
 ## Android Termux Setup
 
 ```bash
-git clone https://github.com/Yashraj20y/quotex-signal-bot.git
-cd quotex-signal-bot
+git clone https://github.com/Yashraj20y/bot.git
+cd bot
+echo "DASHBOARD_PASSWORD=yash10" > .env
 bash termux_setup.sh
 ```
 

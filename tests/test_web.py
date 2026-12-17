@@ -41,7 +41,7 @@ def _fake_fetcher(pair_name: str, timeframe_code: str, use_cache: bool) -> Marke
 
 class TestWebApp(unittest.TestCase):
     def setUp(self):
-        self.app = create_app(fetcher=_fake_fetcher)
+        self.app = create_app(fetcher=_fake_fetcher, dashboard_password="")
         self.client = self.app.test_client()
 
     def test_index_renders(self):
@@ -84,6 +84,36 @@ class TestWebApp(unittest.TestCase):
         otc_res = self.client.get("/api/scan?pair=EUR/USD%20(OTC)")
         self.assertEqual(otc_res.status_code, 400)
         self.assertIn("OTC", otc_res.get_json()["error"])
+
+
+class TestWebAuth(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app(fetcher=_fake_fetcher, dashboard_password="yash10")
+        self.client = self.app.test_client()
+
+    def test_requires_password_until_login_and_locks_on_logout(self):
+        # Unauthenticated requests are blocked.
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 302)
+        self.assertIn("/login", home.headers["Location"])
+
+        api = self.client.get("/api/scan?pair=EUR/USD")
+        self.assertEqual(api.status_code, 401)
+
+        # Wrong password fails cleanly.
+        bad = self.client.post("/login", data={"password": "wrong"})
+        self.assertEqual(bad.status_code, 401)
+
+        # Correct password unlocks both dashboard and API.
+        ok = self.client.post("/login", data={"password": "yash10"}, follow_redirects=True)
+        self.assertEqual(ok.status_code, 200)
+        self.assertIn(b"Quotex Real-Market Signal Scanner", ok.data)
+        self.assertEqual(self.client.get("/api/scan?pair=EUR/USD").status_code, 200)
+
+        # Logout locks dashboard again.
+        out = self.client.post("/logout")
+        self.assertEqual(out.status_code, 302)
+        self.assertEqual(self.client.get("/api/scan?pair=EUR/USD").status_code, 401)
 
 
 if __name__ == "__main__":

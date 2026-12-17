@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+import hmac
+import os
+from pathlib import Path
+import secrets
 from typing import Any, Callable, Dict, List, Optional
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, redirect, render_template, request, session, url_for
 
 from app.config import PAIRS, STRATEGY_MODES, TIMEFRAMES
 from app.market_data import MarketDataError, MarketSeries, fetch_market_series
@@ -15,16 +19,88 @@ from app.signal_engine import analyze_market_series, parse_target_hhmm
 
 
 FetcherFn = Callable[[str, str, bool], MarketSeries]
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _read_dotenv(env_path: Path) -> Dict[str, str]:
+    """Parse simple KEY=VALUE lines from a local .env file without overwriting process env."""
+    values: Dict[str, str] = {}
+    if not env_path.is_file():
+        return values
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        values[key.strip()] = val.strip().strip('"').strip("'")
+    return values
 
 
 def _default_fetcher(pair_name: str, timeframe_code: str, use_cache: bool) -> MarketSeries:
     return fetch_market_series(pair_name, timeframe_code, use_cache=use_cache)
 
 
-def create_app(fetcher: Optional[FetcherFn] = None) -> Flask:
+def create_app(
+    fetcher: Optional[FetcherFn] = None,
+    dashboard_password: Optional[str] = None,
+) -> Flask:
     """Create and configure the Flask signal scanner dashboard app."""
     app = Flask(__name__, template_folder="templates")
+    dotenv = _read_dotenv(_PROJECT_ROOT / ".env")
+
+    secret_key = (
+        os.getenv("FLASK_SECRET_KEY")
+        or dotenv.get("FLASK_SECRET_KEY")
+        or secrets.token_hex(32)
+    )
+    app.secret_key = secret_key
+    app.config.update(
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+    )
+
+    if dashboard_password is not None:
+        required_password = dashboard_password.strip()
+    else:
+        required_password = (
+            os.getenv("DASHBOARD_PASSWORD")
+            or dotenv.get("DASHBOARD_PASSWORD")
+            or ""
+        ).strip()
+
+    auth_enabled = bool(required_password)
     data_fetcher = fetcher or _default_fetcher
+
+    @app.before_request
+    def _enforce_password():
+        if not auth_enabled:
+            return None
+        if request.endpoint in ("login", "static"):
+            return None
+        if session.get("authenticated") is True:
+            return None
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Authentication required. Please log in at /login."}), 401
+        return redirect(url_for("login"))
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        if not auth_enabled:
+            return redirect(url_for("index"))
+        error = None
+        if request.method == "POST":
+            candidate = request.form.get("password", "")
+            if hmac.compare_digest(candidate, required_password):
+                session["authenticated"] = True
+                return redirect(url_for("index"))
+            error = "Galat password. Dobara koshish karein."
+            return render_template("login.html", error=error), 401
+        return render_template("login.html", error=error)
+
+    @app.post("/logout")
+    def logout():
+        session.clear()
+        return redirect(url_for("login"))
 
     @app.get("/")
     def index() -> str:
@@ -34,6 +110,7 @@ def create_app(fetcher: Optional[FetcherFn] = None) -> Flask:
             minute_timeframes=[tf for tf in TIMEFRAMES.values() if tf.unit == "minute"],
             hour_timeframes=[tf for tf in TIMEFRAMES.values() if tf.unit == "hour"],
             modes=list(STRATEGY_MODES.keys()),
+            auth_enabled=auth_enabled,
         )
 
     @app.get("/api/pairs")
