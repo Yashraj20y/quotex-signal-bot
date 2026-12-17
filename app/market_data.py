@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+import threading
 import time
 from typing import Dict, Optional, Tuple
 
 import pandas as pd
 import requests
+from requests.adapters import HTTPAdapter
 
 from app.config import PAIRS, TIMEFRAMES, PairConfig, TimeframeConfig
 
@@ -36,9 +38,14 @@ class MarketSeries:
     stale_reason: Optional[str] = None
 
 
-# Simple short-lived cache to avoid hammering public APIs on repeated clicks.
+# Shared connection-pooled HTTP session + thread-safe short cache.
+_SESSION = requests.Session()
+_ADAPTER = HTTPAdapter(pool_connections=20, pool_maxsize=20)
+_SESSION.mount("https://", _ADAPTER)
+_SESSION.mount("http://", _ADAPTER)
+_CACHE_LOCK = threading.Lock()
 _CACHE: Dict[Tuple[str, str], Tuple[float, MarketSeries]] = {}
-_CACHE_TTL_SECONDS = 15.0
+_CACHE_TTL_SECONDS = 8.0
 
 
 def _evaluate_staleness(
@@ -66,10 +73,10 @@ def fetch_yahoo_ohlcv(
     pair: PairConfig,
     timeframe: TimeframeConfig,
     session: Optional[requests.Session] = None,
-    timeout: float = 10.0,
+    timeout: float = 6.0,
 ) -> pd.DataFrame:
     """Fetch OHLCV candles from Yahoo Finance public chart API."""
-    client = session or requests
+    client = session or _SESSION
     params = {
         "interval": timeframe.yahoo_interval,
         "range": timeframe.yahoo_range,
@@ -121,10 +128,10 @@ def fetch_binance_ohlcv(
     pair: PairConfig,
     timeframe: TimeframeConfig,
     session: Optional[requests.Session] = None,
-    timeout: float = 10.0,
+    timeout: float = 6.0,
 ) -> pd.DataFrame:
     """Fetch OHLCV candles from Binance public spot klines API."""
-    client = session or requests
+    client = session or _SESSION
     params = {
         "symbol": pair.symbol,
         "interval": timeframe.binance_interval,
@@ -155,10 +162,10 @@ def fetch_bybit_ohlcv(
     pair: PairConfig,
     timeframe: TimeframeConfig,
     session: Optional[requests.Session] = None,
-    timeout: float = 10.0,
+    timeout: float = 6.0,
 ) -> pd.DataFrame:
     """Fetch OHLCV candles from Bybit public spot klines API."""
-    client = session or requests
+    client = session or _SESSION
     params = {
         "category": "spot",
         "symbol": pair.symbol,
@@ -225,10 +232,11 @@ def fetch_market_series(
     timeframe = TIMEFRAMES[timeframe_code]
     cache_key = (pair_name, timeframe_code)
 
-    if use_cache and cache_key in _CACHE:
-        cached_at, cached_series = _CACHE[cache_key]
-        if (time.monotonic() - cached_at) <= _CACHE_TTL_SECONDS:
-            return cached_series
+    if use_cache:
+        with _CACHE_LOCK:
+            cached = _CACHE.get(cache_key)
+            if cached and (time.monotonic() - cached[0]) <= _CACHE_TTL_SECONDS:
+                return cached[1]
 
     active_pair = pair
     try:
@@ -260,5 +268,6 @@ def fetch_market_series(
         stale_reason=stale_reason,
     )
     if use_cache:
-        _CACHE[cache_key] = (time.monotonic(), series)
+        with _CACHE_LOCK:
+            _CACHE[cache_key] = (time.monotonic(), series)
     return series

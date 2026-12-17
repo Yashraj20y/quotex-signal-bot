@@ -123,57 +123,58 @@ def _score_bar(
     idx: int,
     mode_cfg: Dict[str, float],
     mode_name: str = "balanced",
+    cols: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compute multi-category directional scores, individual indicator consensus, and chop state."""
-    row = df.iloc[idx]
-    prev = df.iloc[idx - 1]
+    c = cols if cols is not None else {col: df[col].to_numpy() for col in df.columns}
+    prev_idx = idx - 1
 
-    close = float(row["close"])
+    close = float(c["close"][idx])
     ema_periods = (5, 9, 13, 21, 34, 50, 100, 200)
-    ema_9 = float(row["ema_9"])
-    ema_21 = float(row["ema_21"])
-    ema_50 = float(row["ema_50"])
-    sma_20 = float(row["sma_20"])
-    sma_50 = float(row["sma_50"])
-    st_dir = int(row["supertrend_dir"])
+    ema_9 = float(c["ema_9"][idx])
+    ema_21 = float(c["ema_21"][idx])
+    ema_50 = float(c["ema_50"][idx])
+    sma_20 = float(c["sma_20"][idx])
+    sma_50 = float(c["sma_50"][idx])
+    st_dir = int(c["supertrend_dir"][idx])
 
-    adx = float(row["adx_14"])
-    plus_di = float(row["plus_di"])
-    minus_di = float(row["minus_di"])
+    adx = float(c["adx_14"][idx])
+    plus_di = float(c["plus_di"][idx])
+    minus_di = float(c["minus_di"][idx])
 
-    rsi_7 = float(row["rsi_7"])
-    rsi_14 = float(row["rsi_14"])
-    rsi_21 = float(row["rsi_21"])
-    prev_rsi = float(prev["rsi_14"])
+    rsi_7 = float(c["rsi_7"][idx])
+    rsi_14 = float(c["rsi_14"][idx])
+    rsi_21 = float(c["rsi_21"][idx])
+    prev_rsi = float(c["rsi_14"][prev_idx])
 
-    macd = float(row["macd"])
-    macd_signal = float(row["macd_signal"])
-    macd_hist = float(row["macd_hist"])
-    prev_macd = float(prev["macd"])
-    prev_macd_signal = float(prev["macd_signal"])
-    prev_macd_hist = float(prev["macd_hist"])
+    macd = float(c["macd"][idx])
+    macd_signal = float(c["macd_signal"][idx])
+    macd_hist = float(c["macd_hist"][idx])
+    prev_macd = float(c["macd"][prev_idx])
+    prev_macd_signal = float(c["macd_signal"][prev_idx])
+    prev_macd_hist = float(c["macd_hist"][prev_idx])
 
-    f_macd = float(row["macd_fast"])
-    f_sig = float(row["macd_fast_signal"])
+    f_macd = float(c["macd_fast"][idx])
+    f_sig = float(c["macd_fast_signal"][idx])
 
-    stoch_k = float(row["stoch_k"])
-    stoch_d = float(row["stoch_d"])
-    prev_stoch_k = float(prev["stoch_k"])
-    prev_stoch_d = float(prev["stoch_d"])
-    stoch_rsi = float(row["stoch_rsi"])
+    stoch_k = float(c["stoch_k"][idx])
+    stoch_d = float(c["stoch_d"][idx])
+    prev_stoch_k = float(c["stoch_k"][prev_idx])
+    prev_stoch_d = float(c["stoch_d"][prev_idx])
+    stoch_rsi = float(c["stoch_rsi"][idx])
 
-    cci = float(row["cci_20"])
-    will_r = float(row["williams_r"])
-    roc = float(row["roc_9"])
-    ao = float(row["ao"])
-    prev_ao = float(prev["ao"])
+    cci = float(c["cci_20"][idx])
+    will_r = float(c["williams_r"][idx])
+    roc = float(c["roc_9"][idx])
+    ao = float(c["ao"][idx])
+    prev_ao = float(c["ao"][prev_idx])
 
-    bb_upper = float(row["bb_upper"])
-    bb_mid = float(row["bb_mid"])
-    bb_lower = float(row["bb_lower"])
-    bb_width_pct = float(row["bb_width_pct"])
-    kc_upper = float(row["kc_upper"])
-    kc_lower = float(row["kc_lower"])
+    bb_upper = float(c["bb_upper"][idx])
+    bb_mid = float(c["bb_mid"][idx])
+    bb_lower = float(c["bb_lower"][idx])
+    bb_width_pct = float(c["bb_width_pct"][idx])
+    kc_upper = float(c["kc_upper"][idx])
+    kc_lower = float(c["kc_lower"][idx])
 
     bull = 0.0
     bear = 0.0
@@ -194,7 +195,7 @@ def _score_bar(
     # Individual EMA signals (8 EMAs)
     ema_above = 0
     for p in ema_periods:
-        ev = float(row[f"ema_{p}"])
+        ev = float(c[f"ema_{p}"][idx])
         if close > ev:
             ema_above += 1
             _tally("CALL")
@@ -267,13 +268,13 @@ def _score_bar(
     if 50.0 < rsi_14 <= 64.0 and rsi_14 >= prev_rsi and rsi_7 > 50.0:
         bull += 12.0
         votes.append(IndicatorVote("RSI Trio (7/14/21)", "CALL", 12.0, f"Healthy bullish RSI ({rsi_7:.1f}/{rsi_14:.1f}/{rsi_21:.1f})"))
-    elif rsi_14 <= 38.0 and rsi_14 > prev_rsi and rsi_7 > float(prev["rsi_7"]):
+    elif rsi_14 <= 38.0 and rsi_14 > prev_rsi and rsi_7 > float(c["rsi_7"][prev_idx]):
         bull += 14.0
         votes.append(IndicatorVote("RSI Trio (7/14/21)", "CALL", 14.0, f"Oversold RSI bounce ({rsi_14:.1f} turning up)"))
     elif 36.0 <= rsi_14 < 50.0 and rsi_14 <= prev_rsi and rsi_7 < 50.0:
         bear += 12.0
         votes.append(IndicatorVote("RSI Trio (7/14/21)", "PUT", 12.0, f"Healthy bearish RSI ({rsi_7:.1f}/{rsi_14:.1f}/{rsi_21:.1f})"))
-    elif rsi_14 >= 62.0 and rsi_14 < prev_rsi and rsi_7 < float(prev["rsi_7"]):
+    elif rsi_14 >= 62.0 and rsi_14 < prev_rsi and rsi_7 < float(c["rsi_7"][prev_idx]):
         bear += 14.0
         votes.append(IndicatorVote("RSI Trio (7/14/21)", "PUT", 14.0, f"Overbought RSI rejection ({rsi_14:.1f} turning down)"))
     elif rsi_14 > 69.0:
@@ -360,8 +361,8 @@ def _score_bar(
     mr_bull_bounce = (
         pd.notna(bb_lower)
         and adx < 36.0
-        and (float(row["low"]) <= bb_lower or float(prev["low"]) <= float(prev["bb_lower"]))
-        and close > float(row["open"])
+        and (float(c["low"][idx]) <= bb_lower or float(c["low"][prev_idx]) <= float(c["bb_lower"][prev_idx]))
+        and close > float(c["open"][idx])
         and rsi_14 < 44.0
         and (cci < -80.0 or will_r < -70.0)
         and stoch_k >= prev_stoch_k
@@ -369,8 +370,8 @@ def _score_bar(
     mr_bear_bounce = (
         pd.notna(bb_upper)
         and adx < 36.0
-        and (float(row["high"]) >= bb_upper or float(prev["high"]) >= float(prev["bb_upper"]))
-        and close < float(row["open"])
+        and (float(c["high"][idx]) >= bb_upper or float(c["high"][prev_idx]) >= float(c["bb_upper"][prev_idx]))
+        and close < float(c["open"][idx])
         and rsi_14 > 56.0
         and (cci > 80.0 or will_r > -30.0)
         and stoch_k <= prev_stoch_k
@@ -419,13 +420,13 @@ def _score_bar(
 
     # 9. Candlestick Price Action (1 signal, max 8)
     pattern = classify_candle_pattern(
-        float(prev["open"]),
-        float(prev["high"]),
-        float(prev["low"]),
-        float(prev["close"]),
-        float(row["open"]),
-        float(row["high"]),
-        float(row["low"]),
+        float(c["open"][prev_idx]),
+        float(c["high"][prev_idx]),
+        float(c["low"][prev_idx]),
+        float(c["close"][prev_idx]),
+        float(c["open"][idx]),
+        float(c["high"][idx]),
+        float(c["low"][idx]),
         close,
     )
     if pattern in ("BULLISH_ENGULFING", "BULLISH_PIN", "BULLISH_MOMENTUM"):
@@ -441,8 +442,8 @@ def _score_bar(
         votes.append(IndicatorVote("Price Action", "NEUTRAL", 0.0, f"Candle pattern: {pattern}"))
 
     # 10. Volume Flow (MFI 14 when exchange volume exists) & S/R + News-Spike Volatility Guards
-    mfi = float(row["mfi_14"]) if "mfi_14" in df.columns else 50.0
-    has_volume = "volume" in df.columns and float(row["volume"]) > 0.0
+    mfi = float(c["mfi_14"][idx]) if "mfi_14" in c else 50.0
+    has_volume = "volume" in c and float(c["volume"][idx]) > 0.0
     if has_volume:
         if 55.0 <= mfi <= 82.0:
             bull += 5.0
@@ -456,16 +457,16 @@ def _score_bar(
             _tally("NEUTRAL")
             votes.append(IndicatorVote("Volume Money Flow (MFI)", "NEUTRAL", 0.0, f"Volume flow neutral (MFI {mfi:.1f})"))
 
-    atr = float(row["atr_14"]) if "atr_14" in df.columns else 0.0
-    bar_range = float(row["high"]) - float(row["low"])
+    atr = float(c["atr_14"][idx]) if "atr_14" in c else 0.0
+    bar_range = float(c["high"][idx]) - float(c["low"][idx])
     if atr > 0.0 and bar_range > 2.6 * atr:
         bull = max(0.0, bull - 18.0)
         bear = max(0.0, bear - 18.0)
         votes.append(IndicatorVote("Volatility Spike Guard", "NEUTRAL", -18.0, "Abnormal news/spike candle (>2.6x ATR)"))
 
-    if atr > 0.0 and mode_name != "reversion" and "swing_high_20" in df.columns:
-        sh = float(row["swing_high_20"])
-        sl = float(row["swing_low_20"])
+    if atr > 0.0 and mode_name != "reversion" and "swing_high_20" in c:
+        sh = float(c["swing_high_20"][idx])
+        sl = float(c["swing_low_20"][idx])
         if bull > bear and (sh - close) < 0.25 * atr and close < sh:
             bull = max(0.0, bull - 14.0)
             votes.append(IndicatorVote("S/R Proximity Guard", "NEUTRAL", -14.0, f"Close right below 20-bar resistance ({sh:.5g})"))
@@ -475,9 +476,9 @@ def _score_bar(
 
     # 11. Anti-Chase Trend Pullback Guard: avoid firing trend continuation right after 3+ consecutive same-side bars
     if idx >= 3 and not mr_bull_bounce and not mr_bear_bounce:
-        c0 = float(df["close"].iloc[idx]) > float(df["open"].iloc[idx])
-        c1 = float(df["close"].iloc[idx - 1]) > float(df["open"].iloc[idx - 1])
-        c2 = float(df["close"].iloc[idx - 2]) > float(df["open"].iloc[idx - 2])
+        c0 = float(c["close"][idx]) > float(c["open"][idx])
+        c1 = float(c["close"][idx - 1]) > float(c["open"][idx - 1])
+        c2 = float(c["close"][idx - 2]) > float(c["open"][idx - 2])
         if c0 and c1 and c2 and bull > bear:
             bull = max(0.0, bull - 16.0)
             votes.append(IndicatorVote("Exhaustion Guard", "NEUTRAL", -16.0, "3 consecutive green bars (pullback risk)"))
@@ -524,14 +525,18 @@ def run_backtest(
     expiry_candles: int = 1,
     end_idx: Optional[int] = None,
     mode_name: str = "balanced",
+    cols: Optional[Dict[str, Any]] = None,
 ) -> BacktestSummary:
     """Evaluate historical signal accuracy over completed bars without lookahead bias."""
     limit_idx = end_idx if end_idx is not None else len(enriched_df) - 1
-    start_idx = max(55, limit_idx - 220)
+    start_idx = max(55, limit_idx - 150)
     last_entry_idx = limit_idx - expiry_candles
 
     if last_entry_idx <= start_idx:
         return BacktestSummary(0, expiry_candles, 0, 0, 0, 0, None)
+
+    c = cols if cols is not None else {col: enriched_df[col].to_numpy() for col in enriched_df.columns}
+    close_arr = c["close"]
 
     wins = 0
     losses = 0
@@ -540,13 +545,13 @@ def run_backtest(
     tested_bars = last_entry_idx - start_idx + 1
 
     for idx in range(start_idx, last_entry_idx + 1):
-        res = _score_bar(enriched_df, idx, mode_cfg, mode_name=mode_name)
+        res = _score_bar(enriched_df, idx, mode_cfg, mode_name=mode_name, cols=c)
         sig = res["signal"]
         if sig == "WAIT":
             continue
         signals_found += 1
-        entry = float(enriched_df["close"].iloc[idx])
-        exit_price = float(enriched_df["close"].iloc[idx + expiry_candles])
+        entry = float(close_arr[idx])
+        exit_price = float(close_arr[idx + expiry_candles])
         if exit_price == entry:
             ties += 1
         elif (sig == "CALL" and exit_price > entry) or (sig == "PUT" and exit_price < entry):
@@ -700,6 +705,7 @@ def analyze_market_series(
 
     mode_cfg = STRATEGY_MODES[mode]
     enriched = enrich_indicators(series.df)
+    cols = {col: enriched[col].to_numpy() for col in enriched.columns}
 
     # Evaluate the latest confirmed candle: if the last candle was still forming when fetched, step back 1 bar.
     latest_ts = enriched["timestamp"].iloc[-1].to_pydatetime()
@@ -709,7 +715,7 @@ def analyze_market_series(
     else:
         eval_idx = len(enriched) - 1
 
-    scored = _score_bar(enriched, eval_idx, mode_cfg, mode_name=mode)
+    scored = _score_bar(enriched, eval_idx, mode_cfg, mode_name=mode, cols=cols)
     htf_tf, htf_bias, htf_detail = _compute_htf_bias(htf_series)
 
     # Apply optional higher-timeframe confirmation adjustment.
@@ -757,7 +763,7 @@ def analyze_market_series(
     if target_projection and target_projection["mode"] == "too_far":
         scored["signal"] = "WAIT"
 
-    backtest = run_backtest(enriched, mode_cfg, expiry_candles=effective_expiry, end_idx=eval_idx, mode_name=mode)
+    backtest = run_backtest(enriched, mode_cfg, expiry_candles=effective_expiry, end_idx=eval_idx, mode_name=mode, cols=cols)
 
     # Calibrate confidence & grade using actual recent historical win-rate on this pair + timeframe.
     decided = backtest.wins + backtest.losses
@@ -829,27 +835,43 @@ def analyze_market_series(
     )
 
     tail = enriched.iloc[max(0, len(enriched) - chart_bars) :]
-    recent_candles: List[Dict[str, Any]] = []
-    for _, r in tail.iterrows():
-        recent_candles.append(
-            {
-                "time": r["timestamp"].to_pydatetime().isoformat(),
-                "open": round(float(r["open"]), series.pair.decimals),
-                "high": round(float(r["high"]), series.pair.decimals),
-                "low": round(float(r["low"]), series.pair.decimals),
-                "close": round(float(r["close"]), series.pair.decimals),
-                "ema_9": round(float(r["ema_9"]), series.pair.decimals),
-                "ema_21": round(float(r["ema_21"]), series.pair.decimals),
-                "ema_50": round(float(r["ema_50"]), series.pair.decimals),
-                "ema_200": round(float(r["ema_200"]), series.pair.decimals),
-                "supertrend": round(float(r["supertrend"]), series.pair.decimals),
-                "supertrend_dir": int(r["supertrend_dir"]),
-                "bb_upper": round(float(r["bb_upper"]), series.pair.decimals) if pd.notna(r["bb_upper"]) else None,
-                "bb_lower": round(float(r["bb_lower"]), series.pair.decimals) if pd.notna(r["bb_lower"]) else None,
-                "rsi_14": round(float(r["rsi_14"]), 2),
-                "macd_hist": round(float(r["macd_hist"]), 6),
-            }
+    dec = series.pair.decimals
+    recent_candles: List[Dict[str, Any]] = [
+        {
+            "time": ts.isoformat(),
+            "open": round(float(op), dec),
+            "high": round(float(hi), dec),
+            "low": round(float(lo), dec),
+            "close": round(float(cl), dec),
+            "ema_9": round(float(e9), dec),
+            "ema_21": round(float(e21), dec),
+            "ema_50": round(float(e50), dec),
+            "ema_200": round(float(e200), dec),
+            "supertrend": round(float(st), dec),
+            "supertrend_dir": int(std),
+            "bb_upper": round(float(bbu), dec) if pd.notna(bbu) else None,
+            "bb_lower": round(float(bbl), dec) if pd.notna(bbl) else None,
+            "rsi_14": round(float(rsi14), 2),
+            "macd_hist": round(float(mhist), 6),
+        }
+        for ts, op, hi, lo, cl, e9, e21, e50, e200, st, std, bbu, bbl, rsi14, mhist in zip(
+            tail["timestamp"].dt.to_pydatetime(),
+            tail["open"].to_numpy(),
+            tail["high"].to_numpy(),
+            tail["low"].to_numpy(),
+            tail["close"].to_numpy(),
+            tail["ema_9"].to_numpy(),
+            tail["ema_21"].to_numpy(),
+            tail["ema_50"].to_numpy(),
+            tail["ema_200"].to_numpy(),
+            tail["supertrend"].to_numpy(),
+            tail["supertrend_dir"].to_numpy(),
+            tail["bb_upper"].to_numpy(),
+            tail["bb_lower"].to_numpy(),
+            tail["rsi_14"].to_numpy(),
+            tail["macd_hist"].to_numpy(),
         )
+    ]
 
     metrics = {
         "ema_9": round(float(eval_row["ema_9"]), series.pair.decimals),

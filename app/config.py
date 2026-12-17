@@ -60,7 +60,7 @@ PAIRS: Dict[str, PairConfig] = {
 
 
 TIMEFRAMES: Dict[str, TimeframeConfig] = {
-    "1m": TimeframeConfig("1m", "1 Minute", "minute", 60, "1m", "5d", "1m", 300, "1", 300, "5m"),
+    "1m": TimeframeConfig("1m", "1 Minute", "minute", 60, "1m", "2d", "1m", 300, "1", 300, "5m"),
     "5m": TimeframeConfig("5m", "5 Minutes", "minute", 300, "5m", "5d", "5m", 300, "5", 300, "15m"),
     "15m": TimeframeConfig("15m", "15 Minutes", "minute", 900, "15m", "5d", "15m", 300, "15", 300, "1h"),
     "30m": TimeframeConfig("30m", "30 Minutes", "minute", 1800, "30m", "5d", "30m", 300, "30", 300, "4h"),

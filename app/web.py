@@ -187,10 +187,15 @@ def create_app(
         errors: List[Dict[str, str]] = []
         higher_tf = TIMEFRAMES[timeframe].higher_tf if htf_sync else None
 
-        def _scan_one(pair_name: str) -> Dict[str, Any]:
+        def _scan_one(pair_name: str, htf_future=None) -> Dict[str, Any]:
             series = data_fetcher(pair_name, timeframe, not fresh)
             htf_series: Optional[MarketSeries] = None
-            if higher_tf:
+            if htf_future is not None:
+                try:
+                    htf_series = htf_future.result()
+                except Exception:
+                    htf_series = None
+            elif higher_tf:
                 try:
                     htf_series = data_fetcher(pair_name, higher_tf, True)
                 except Exception:
@@ -209,14 +214,24 @@ def create_app(
 
         if len(target_pairs) == 1:
             try:
-                results.append(_scan_one(target_pairs[0]))
+                if higher_tf:
+                    with ThreadPoolExecutor(max_workers=2) as pair_pool:
+                        htf_fut = pair_pool.submit(data_fetcher, target_pairs[0], higher_tf, True)
+                        results.append(_scan_one(target_pairs[0], htf_fut))
+                else:
+                    results.append(_scan_one(target_pairs[0]))
             except (MarketDataError, ValueError) as exc:
                 errors.append({"pair": target_pairs[0], "error": str(exc)})
             except Exception as exc:  # pragma: no cover - defensive runtime guard
                 errors.append({"pair": target_pairs[0], "error": f"Unexpected scan error: {exc}"})
         else:
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                futures = {pool.submit(_scan_one, p): p for p in target_pairs}
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                htf_futures = (
+                    {p: pool.submit(data_fetcher, p, higher_tf, True) for p in target_pairs}
+                    if higher_tf
+                    else {}
+                )
+                futures = {pool.submit(_scan_one, p, htf_futures.get(p)): p for p in target_pairs}
                 for fut in as_completed(futures):
                     pair_name = futures[fut]
                     try:
