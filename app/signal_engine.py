@@ -491,6 +491,56 @@ def _score_bar(
         bull = min(bull, 45.0)
         bear = min(bear, 45.0)
 
+    # 12. Ichimoku (Tenkan/Kijun) + Double-Band (BB+KC) + Choppiness Regime Confirmation (30+ checks)
+    tenkan = float(c["tenkan_9"][idx]) if "tenkan_9" in c else close
+    kijun = float(c["kijun_26"][idx]) if "kijun_26" in c else close
+    chop = float(c["chop_14"][idx]) if "chop_14" in c else 50.0
+
+    if close > tenkan > kijun:
+        bull += 6.0
+        _tally("CALL")
+        votes.append(IndicatorVote("Ichimoku (Tenkan/Kijun)", "CALL", 6.0, f"Price > Tenkan ({tenkan:.5g}) > Kijun ({kijun:.5g})"))
+    elif close < tenkan < kijun:
+        bear += 6.0
+        _tally("PUT")
+        votes.append(IndicatorVote("Ichimoku (Tenkan/Kijun)", "PUT", 6.0, f"Price < Tenkan ({tenkan:.5g}) < Kijun ({kijun:.5g})"))
+    else:
+        _tally("NEUTRAL")
+        votes.append(IndicatorVote("Ichimoku (Tenkan/Kijun)", "NEUTRAL", 0.0, "Ichimoku equilibrium neutral"))
+
+    kc_lower = float(c["kc_lower"][idx]) if "kc_lower" in c else bb_lower
+    kc_upper = float(c["kc_upper"][idx]) if "kc_upper" in c else bb_upper
+    if mr_bull_bounce and pd.notna(kc_lower) and float(c["low"][idx]) <= kc_lower:
+        bull += 8.0
+        _tally("CALL")
+        votes.append(IndicatorVote("BB + Keltner Double Extreme", "CALL", 8.0, "Pierced both Lower BB & Keltner Channel (strong bounce zone)"))
+    elif mr_bear_bounce and pd.notna(kc_upper) and float(c["high"][idx]) >= kc_upper:
+        bear += 8.0
+        _tally("PUT")
+        votes.append(IndicatorVote("BB + Keltner Double Extreme", "PUT", 8.0, "Pierced both Upper BB & Keltner Channel (strong rejection zone)"))
+    else:
+        _tally("NEUTRAL")
+
+    if chop >= 61.8 and not mr_bull_bounce and not mr_bear_bounce:
+        _tally("NEUTRAL")
+        if mode_name != "reversion":
+            bull = max(0.0, bull - 8.0)
+            bear = max(0.0, bear - 8.0)
+            votes.append(IndicatorVote("Choppiness Index (14)", "NEUTRAL", -8.0, f"Sideways chop regime (CHOP {chop:.1f} >= 61.8) — trend dampened"))
+    elif chop <= 38.2 and adx >= 20.0:
+        if bull > bear:
+            bull += 5.0
+            _tally("CALL")
+            votes.append(IndicatorVote("Choppiness Index (14)", "CALL", 5.0, f"Clean trending regime (CHOP {chop:.1f} <= 38.2)"))
+        elif bear > bull:
+            bear += 5.0
+            _tally("PUT")
+            votes.append(IndicatorVote("Choppiness Index (14)", "PUT", 5.0, f"Clean trending regime (CHOP {chop:.1f} <= 38.2)"))
+        else:
+            _tally("NEUTRAL")
+    else:
+        _tally("NEUTRAL")
+
     bull = min(100.0, bull)
     bear = min(100.0, bear)
     is_choppy = bb_width_pct < mode_cfg["min_bb_width_pct"]

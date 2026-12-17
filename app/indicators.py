@@ -348,4 +348,25 @@ def enrich_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["swing_high_20"] = high.shift(1).rolling(window=20, min_periods=5).max().bfill()
     out["swing_low_20"] = low.shift(1).rolling(window=20, min_periods=5).min().bfill()
 
+    # Ichimoku Equilibrium (Tenkan-Sen 9 & Kijun-Sen 26)
+    out["tenkan_9"] = ((high.rolling(9, min_periods=1).max() + low.rolling(9, min_periods=1).min()) / 2.0)
+    out["kijun_26"] = ((high.rolling(26, min_periods=1).max() + low.rolling(26, min_periods=1).min()) / 2.0)
+
+    # Choppiness Index (14) — >61.8 = sideways/ranging, <38.2 = strong trend
+    prev_close = close.shift(1)
+    tr = pd.concat(
+        [
+            high - low,
+            (high - prev_close).abs(),
+            (low - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    tr_sum = tr.rolling(14, min_periods=14).sum()
+    hh_14 = high.rolling(14, min_periods=14).max()
+    ll_14 = low.rolling(14, min_periods=14).min()
+    span_14 = (hh_14 - ll_14).replace(0.0, np.nan)
+    chop = 100.0 * np.log10((tr_sum / span_14).clip(lower=1e-9)) / np.log10(14.0)
+    out["chop_14"] = chop.clip(0.0, 100.0).fillna(50.0)
+
     return out
