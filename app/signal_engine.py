@@ -1,0 +1,906 @@
+"""Multi-indicator signal scoring engine, HTF sync, chop filter, and historical backtester."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import timedelta
+import math
+import re
+from typing import Any, Dict, List, Optional
+
+import pandas as pd
+
+from app.config import STRATEGY_MODES
+from app.indicators import classify_candle_pattern, enrich_indicators
+from app.market_data import MarketSeries
+
+
+@dataclass
+class IndicatorVote:
+    """Single indicator family contribution toward CALL or PUT direction."""
+
+    name: str
+    bias: str  # "CALL", "PUT", "NEUTRAL"
+    points: float
+    detail: str
+
+
+@dataclass
+class BacktestSummary:
+    """Historical bar-by-bar verification stats on fetched candles."""
+
+    tested_bars: int
+    expiry_candles: int
+    signals_found: int
+    wins: int
+    losses: int
+    ties: int
+    win_rate_pct: Optional[float]
+
+
+@dataclass
+class SignalAnalysis:
+    """Complete scan output for a single pair and timeframe."""
+
+    pair: str
+    category: str
+    provider: str
+    timeframe: str
+    strategy_mode: str
+    signal: str  # "CALL", "PUT", "WAIT"
+    confidence: float
+    bull_score: float
+    bear_score: float
+    entry_price: float
+    live_price: float
+    decimals: int
+    candle_time_utc: str
+    latest_time_utc: str
+    candle_pattern: str
+    is_choppy: bool
+    is_stale: bool
+    stale_reason: Optional[str]
+    suggested_expiry: str
+    summary_reason: str
+    htf_timeframe: Optional[str]
+    htf_bias: Optional[str]
+    signal_grade: str
+    support_level: float
+    resistance_level: float
+    indicator_consensus: Dict[str, int]
+    target_projection: Optional[Dict[str, Any]]
+    votes: List[IndicatorVote]
+    metrics: Dict[str, float]
+    backtest: BacktestSummary
+    recent_candles: List[Dict[str, Any]]
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize analysis into JSON-safe primitives."""
+        data = asdict(self)
+        data["votes"] = [asdict(v) for v in self.votes]
+        data["backtest"] = asdict(self.backtest)
+        return data
+
+
+def _compute_htf_bias(htf_series: Optional[MarketSeries]) -> tuple[Optional[str], Optional[str], str]:
+    """Evaluate higher-timeframe trend bias on its latest confirmed candle."""
+    if htf_series is None or htf_series.is_stale or len(htf_series.df) < 55:
+        return (htf_series.timeframe.code if htf_series else None), None, "Higher-timeframe sync unavailable"
+
+    htf_df = enrich_indicators(htf_series.df)
+    latest_ts = htf_df["timestamp"].iloc[-1].to_pydatetime()
+    age_s = (htf_series.fetched_at_utc - latest_ts).total_seconds()
+    idx = len(htf_df) - 2 if age_s < htf_series.timeframe.seconds and len(htf_df) >= 62 else len(htf_df) - 1
+    r = htf_df.iloc[idx]
+
+    close = float(r["close"])
+    bull_pts = 0
+    bear_pts = 0
+    if float(r["ema_9"]) > float(r["ema_21"]) > float(r["ema_50"]) and close > float(r["ema_9"]):
+        bull_pts += 2
+    elif float(r["ema_9"]) < float(r["ema_21"]) < float(r["ema_50"]) and close < float(r["ema_9"]):
+        bear_pts += 2
+
+    if int(r["supertrend_dir"]) == 1:
+        bull_pts += 1
+    else:
+        bear_pts += 1
+
+    if float(r["rsi_14"]) > 52.0:
+        bull_pts += 1
+    elif float(r["rsi_14"]) < 48.0:
+        bear_pts += 1
+
+    if bull_pts >= 3 and bear_pts == 0:
+        return htf_series.timeframe.code, "CALL", f"HTF {htf_series.timeframe.code} bullish (EMAs + SuperTrend + RSI)"
+    if bear_pts >= 3 and bull_pts == 0:
+        return htf_series.timeframe.code, "PUT", f"HTF {htf_series.timeframe.code} bearish (EMAs + SuperTrend + RSI)"
+    return htf_series.timeframe.code, "NEUTRAL", f"HTF {htf_series.timeframe.code} mixed/neutral"
+
+
+def _score_bar(
+    df: pd.DataFrame,
+    idx: int,
+    mode_cfg: Dict[str, float],
+    mode_name: str = "balanced",
+) -> Dict[str, Any]:
+    """Compute multi-category directional scores, individual indicator consensus, and chop state."""
+    row = df.iloc[idx]
+    prev = df.iloc[idx - 1]
+
+    close = float(row["close"])
+    ema_periods = (5, 9, 13, 21, 34, 50, 100, 200)
+    ema_9 = float(row["ema_9"])
+    ema_21 = float(row["ema_21"])
+    ema_50 = float(row["ema_50"])
+    sma_20 = float(row["sma_20"])
+    sma_50 = float(row["sma_50"])
+    st_dir = int(row["supertrend_dir"])
+
+    adx = float(row["adx_14"])
+    plus_di = float(row["plus_di"])
+    minus_di = float(row["minus_di"])
+
+    rsi_7 = float(row["rsi_7"])
+    rsi_14 = float(row["rsi_14"])
+    rsi_21 = float(row["rsi_21"])
+    prev_rsi = float(prev["rsi_14"])
+
+    macd = float(row["macd"])
+    macd_signal = float(row["macd_signal"])
+    macd_hist = float(row["macd_hist"])
+    prev_macd = float(prev["macd"])
+    prev_macd_signal = float(prev["macd_signal"])
+    prev_macd_hist = float(prev["macd_hist"])
+
+    f_macd = float(row["macd_fast"])
+    f_sig = float(row["macd_fast_signal"])
+
+    stoch_k = float(row["stoch_k"])
+    stoch_d = float(row["stoch_d"])
+    prev_stoch_k = float(prev["stoch_k"])
+    prev_stoch_d = float(prev["stoch_d"])
+    stoch_rsi = float(row["stoch_rsi"])
+
+    cci = float(row["cci_20"])
+    will_r = float(row["williams_r"])
+    roc = float(row["roc_9"])
+    ao = float(row["ao"])
+    prev_ao = float(prev["ao"])
+
+    bb_upper = float(row["bb_upper"])
+    bb_mid = float(row["bb_mid"])
+    bb_lower = float(row["bb_lower"])
+    bb_width_pct = float(row["bb_width_pct"])
+    kc_upper = float(row["kc_upper"])
+    kc_lower = float(row["kc_lower"])
+
+    bull = 0.0
+    bear = 0.0
+    votes: List[IndicatorVote] = []
+    ind_calls = 0
+    ind_puts = 0
+    ind_neutrals = 0
+
+    def _tally(bias: str) -> None:
+        nonlocal ind_calls, ind_puts, ind_neutrals
+        if bias == "CALL":
+            ind_calls += 1
+        elif bias == "PUT":
+            ind_puts += 1
+        else:
+            ind_neutrals += 1
+
+    # Individual EMA signals (8 EMAs)
+    ema_above = 0
+    for p in ema_periods:
+        ev = float(row[f"ema_{p}"])
+        if close > ev:
+            ema_above += 1
+            _tally("CALL")
+        elif close < ev:
+            _tally("PUT")
+        else:
+            _tally("NEUTRAL")
+
+    # 1. EMA Ribbon Stack (max 16)
+    if ema_9 > ema_21 > ema_50 and ema_above >= 6:
+        bull += 16.0
+        votes.append(IndicatorVote("EMA Ribbon (8 EMAs)", "CALL", 16.0, f"Bullish stack ({ema_above}/8 EMAs below price)"))
+    elif ema_9 > ema_21 and ema_above >= 5:
+        bull += 10.0
+        votes.append(IndicatorVote("EMA Ribbon (8 EMAs)", "CALL", 10.0, f"Short-term bullish ({ema_above}/8 EMAs below price)"))
+    elif ema_9 < ema_21 < ema_50 and ema_above <= 2:
+        bear += 16.0
+        votes.append(IndicatorVote("EMA Ribbon (8 EMAs)", "PUT", 16.0, f"Bearish stack ({8 - ema_above}/8 EMAs above price)"))
+    elif ema_9 < ema_21 and ema_above <= 3:
+        bear += 10.0
+        votes.append(IndicatorVote("EMA Ribbon (8 EMAs)", "PUT", 10.0, f"Short-term bearish ({8 - ema_above}/8 EMAs above price)"))
+    else:
+        votes.append(IndicatorVote("EMA Ribbon (8 EMAs)", "NEUTRAL", 0.0, f"Mixed ribbon ({ema_above}/8 bullish)"))
+
+    # 2. SMA (20/50) & SuperTrend (10,3) (3 indicators, max 12)
+    _tally("CALL" if close > sma_20 else ("PUT" if close < sma_20 else "NEUTRAL"))
+    _tally("CALL" if close > sma_50 else ("PUT" if close < sma_50 else "NEUTRAL"))
+    _tally("CALL" if st_dir == 1 else "PUT")
+    if st_dir == 1 and close > sma_20 and sma_20 >= sma_50:
+        bull += 12.0
+        votes.append(IndicatorVote("SuperTrend & SMAs", "CALL", 12.0, "SuperTrend bullish + price above SMA 20/50"))
+    elif st_dir == 1 and close > sma_20:
+        bull += 7.0
+        votes.append(IndicatorVote("SuperTrend & SMAs", "CALL", 7.0, "SuperTrend bullish & above SMA 20"))
+    elif st_dir == -1 and close < sma_20 and sma_20 <= sma_50:
+        bear += 12.0
+        votes.append(IndicatorVote("SuperTrend & SMAs", "PUT", 12.0, "SuperTrend bearish + price below SMA 20/50"))
+    elif st_dir == -1 and close < sma_20:
+        bear += 7.0
+        votes.append(IndicatorVote("SuperTrend & SMAs", "PUT", 7.0, "SuperTrend bearish & below SMA 20"))
+    else:
+        votes.append(IndicatorVote("SuperTrend & SMAs", "NEUTRAL", 0.0, "SuperTrend & SMAs conflicted"))
+
+    # 3. ADX (14) & +DI/-DI (2 indicators, max 12)
+    _tally("CALL" if (adx >= 16.0 and plus_di > minus_di) else ("PUT" if (adx >= 16.0 and minus_di > plus_di) else "NEUTRAL"))
+    _tally("CALL" if plus_di > minus_di else ("PUT" if minus_di > plus_di else "NEUTRAL"))
+    if adx >= 22.0 and plus_di > minus_di:
+        bull += 12.0
+        votes.append(IndicatorVote("ADX & +DI/-DI", "CALL", 12.0, f"Strong uptrend (ADX {adx:.1f}, +DI {plus_di:.1f} > -DI {minus_di:.1f})"))
+    elif adx >= 16.0 and plus_di > minus_di:
+        bull += 6.0
+        votes.append(IndicatorVote("ADX & +DI/-DI", "CALL", 6.0, f"Moderate uptrend (ADX {adx:.1f}, +DI > -DI)"))
+    elif adx >= 22.0 and minus_di > plus_di:
+        bear += 12.0
+        votes.append(IndicatorVote("ADX & +DI/-DI", "PUT", 12.0, f"Strong downtrend (ADX {adx:.1f}, -DI {minus_di:.1f} > +DI {plus_di:.1f})"))
+    elif adx >= 16.0 and minus_di > plus_di:
+        bear += 6.0
+        votes.append(IndicatorVote("ADX & +DI/-DI", "PUT", 6.0, f"Moderate downtrend (ADX {adx:.1f}, -DI > +DI)"))
+    else:
+        votes.append(IndicatorVote("ADX & +DI/-DI", "NEUTRAL", 0.0, f"Weak trend strength (ADX {adx:.1f})"))
+
+    # 4. Multi-Period RSI (7/14/21) (3 indicators, max 14)
+    for r_val in (rsi_7, rsi_14, rsi_21):
+        if 52.0 <= r_val <= 68.0:
+            _tally("CALL")
+        elif 32.0 <= r_val <= 48.0:
+            _tally("PUT")
+        else:
+            _tally("NEUTRAL")
+    if 50.0 < rsi_14 <= 64.0 and rsi_14 >= prev_rsi and rsi_7 > 50.0:
+        bull += 12.0
+        votes.append(IndicatorVote("RSI Trio (7/14/21)", "CALL", 12.0, f"Healthy bullish RSI ({rsi_7:.1f}/{rsi_14:.1f}/{rsi_21:.1f})"))
+    elif rsi_14 <= 38.0 and rsi_14 > prev_rsi and rsi_7 > float(prev["rsi_7"]):
+        bull += 14.0
+        votes.append(IndicatorVote("RSI Trio (7/14/21)", "CALL", 14.0, f"Oversold RSI bounce ({rsi_14:.1f} turning up)"))
+    elif 36.0 <= rsi_14 < 50.0 and rsi_14 <= prev_rsi and rsi_7 < 50.0:
+        bear += 12.0
+        votes.append(IndicatorVote("RSI Trio (7/14/21)", "PUT", 12.0, f"Healthy bearish RSI ({rsi_7:.1f}/{rsi_14:.1f}/{rsi_21:.1f})"))
+    elif rsi_14 >= 62.0 and rsi_14 < prev_rsi and rsi_7 < float(prev["rsi_7"]):
+        bear += 14.0
+        votes.append(IndicatorVote("RSI Trio (7/14/21)", "PUT", 14.0, f"Overbought RSI rejection ({rsi_14:.1f} turning down)"))
+    elif rsi_14 > 69.0:
+        bull = max(0.0, bull - 14.0)
+        votes.append(IndicatorVote("RSI Trio (7/14/21)", "NEUTRAL", -14.0, f"Overbought anti-chase guard (RSI {rsi_14:.1f})"))
+    elif rsi_14 < 31.0:
+        bear = max(0.0, bear - 14.0)
+        votes.append(IndicatorVote("RSI Trio (7/14/21)", "NEUTRAL", -14.0, f"Oversold anti-chase guard (RSI {rsi_14:.1f})"))
+    else:
+        votes.append(IndicatorVote("RSI Trio (7/14/21)", "NEUTRAL", 0.0, f"RSI neutral ({rsi_7:.1f}/{rsi_14:.1f}/{rsi_21:.1f})"))
+
+    # 5. Dual MACD (12/26/9 & Fast 5/13/4) (2 indicators, max 12)
+    _tally("CALL" if macd > macd_signal else ("PUT" if macd < macd_signal else "NEUTRAL"))
+    _tally("CALL" if f_macd > f_sig else ("PUT" if f_macd < f_sig else "NEUTRAL"))
+    bull_macd_cross = prev_macd <= prev_macd_signal and macd > macd_signal
+    bear_macd_cross = prev_macd >= prev_macd_signal and macd < macd_signal
+    if bull_macd_cross or (macd > macd_signal and macd_hist > prev_macd_hist and f_macd > f_sig):
+        bull += 12.0
+        votes.append(IndicatorVote("Dual MACD (12/26 & 5/13)", "CALL", 12.0, "Standard & Fast MACD bullish momentum"))
+    elif macd > macd_signal and macd_hist > prev_macd_hist:
+        bull += 8.0
+        votes.append(IndicatorVote("Dual MACD (12/26 & 5/13)", "CALL", 8.0, "Standard MACD histogram rising"))
+    elif bear_macd_cross or (macd < macd_signal and macd_hist < prev_macd_hist and f_macd < f_sig):
+        bear += 12.0
+        votes.append(IndicatorVote("Dual MACD (12/26 & 5/13)", "PUT", 12.0, "Standard & Fast MACD bearish momentum"))
+    elif macd < macd_signal and macd_hist < prev_macd_hist:
+        bear += 8.0
+        votes.append(IndicatorVote("Dual MACD (12/26 & 5/13)", "PUT", 8.0, "Standard MACD histogram falling"))
+    else:
+        votes.append(IndicatorVote("Dual MACD (12/26 & 5/13)", "NEUTRAL", 0.0, "MACD momentum flattening"))
+
+    # 6. Stochastic (14,3,3) & StochRSI (2 indicators, max 10)
+    _tally("CALL" if (stoch_k > stoch_d and stoch_k < 80.0) else ("PUT" if (stoch_k < stoch_d and stoch_k > 20.0) else "NEUTRAL"))
+    _tally("CALL" if (50.0 < stoch_rsi < 85.0) else ("PUT" if (15.0 < stoch_rsi < 50.0) else "NEUTRAL"))
+    bull_stoch_cross = prev_stoch_k <= prev_stoch_d and stoch_k > stoch_d
+    bear_stoch_cross = prev_stoch_k >= prev_stoch_d and stoch_k < stoch_d
+    if (bull_stoch_cross and stoch_k < 75.0) or (stoch_k > stoch_d and stoch_k < 70.0 and stoch_k > prev_stoch_k):
+        pts = 10.0 if (bull_stoch_cross or stoch_k <= 38.0) else 7.0
+        bull += pts
+        votes.append(IndicatorVote("Stochastic & StochRSI", "CALL", pts, f"%K {stoch_k:.1f} > %D {stoch_d:.1f}, StochRSI {stoch_rsi:.0f}"))
+    elif (bear_stoch_cross and stoch_k > 25.0) or (stoch_k < stoch_d and stoch_k > 30.0 and stoch_k < prev_stoch_k):
+        pts = 10.0 if (bear_stoch_cross or stoch_k >= 62.0) else 7.0
+        bear += pts
+        votes.append(IndicatorVote("Stochastic & StochRSI", "PUT", pts, f"%K {stoch_k:.1f} < %D {stoch_d:.1f}, StochRSI {stoch_rsi:.0f}"))
+    else:
+        votes.append(IndicatorVote("Stochastic & StochRSI", "NEUTRAL", 0.0, f"%K {stoch_k:.1f} / %D {stoch_d:.1f} neutral"))
+
+    # 7. Oscillator Consensus: CCI(20), Williams %R(14), ROC(9), Awesome Oscillator (4 indicators, max 10)
+    osc_bull = 0
+    osc_bear = 0
+    for cond_b, cond_p in (
+        (cci > 50.0, cci < -50.0),
+        (-50.0 < will_r < -15.0, -85.0 < will_r < -50.0),
+        (roc > 0.0, roc < 0.0),
+        (ao > 0.0 and ao >= prev_ao, ao < 0.0 and ao <= prev_ao),
+    ):
+        if cond_b:
+            osc_bull += 1
+            _tally("CALL")
+        elif cond_p:
+            osc_bear += 1
+            _tally("PUT")
+        else:
+            _tally("NEUTRAL")
+
+    if osc_bull >= 3 and osc_bear == 0:
+        bull += 10.0
+        votes.append(IndicatorVote("Oscillators (CCI/WR/ROC/AO)", "CALL", 10.0, f"{osc_bull}/4 oscillators bullish (CCI {cci:.0f}, WR {will_r:.0f})"))
+    elif osc_bull >= 2 and osc_bear == 0:
+        bull += 6.0
+        votes.append(IndicatorVote("Oscillators (CCI/WR/ROC/AO)", "CALL", 6.0, f"{osc_bull}/4 oscillators bullish"))
+    elif osc_bear >= 3 and osc_bull == 0:
+        bear += 10.0
+        votes.append(IndicatorVote("Oscillators (CCI/WR/ROC/AO)", "PUT", 10.0, f"{osc_bear}/4 oscillators bearish (CCI {cci:.0f}, WR {will_r:.0f})"))
+    elif osc_bear >= 2 and osc_bull == 0:
+        bear += 6.0
+        votes.append(IndicatorVote("Oscillators (CCI/WR/ROC/AO)", "PUT", 6.0, f"{osc_bear}/4 oscillators bearish"))
+    else:
+        votes.append(IndicatorVote("Oscillators (CCI/WR/ROC/AO)", "NEUTRAL", 0.0, f"Mixed oscillators ({osc_bull} bull / {osc_bear} bear)"))
+
+    # 8. Volatility Channels & Mean-Reversion Band Bounce (Bollinger 20/2 & Keltner 20/1.5)
+    bb_bias = "NEUTRAL"
+    kc_bias = "NEUTRAL"
+    mr_bull_bounce = (
+        pd.notna(bb_lower)
+        and adx < 36.0
+        and (float(row["low"]) <= bb_lower or float(prev["low"]) <= float(prev["bb_lower"]))
+        and close > float(row["open"])
+        and rsi_14 < 44.0
+        and (cci < -80.0 or will_r < -70.0)
+        and stoch_k >= prev_stoch_k
+    )
+    mr_bear_bounce = (
+        pd.notna(bb_upper)
+        and adx < 36.0
+        and (float(row["high"]) >= bb_upper or float(prev["high"]) >= float(prev["bb_upper"]))
+        and close < float(row["open"])
+        and rsi_14 > 56.0
+        and (cci > 80.0 or will_r > -30.0)
+        and stoch_k <= prev_stoch_k
+    )
+    if pd.notna(bb_mid) and pd.notna(bb_lower) and pd.notna(bb_upper):
+        if mr_bull_bounce or (bb_mid < close < bb_upper):
+            bb_bias = "CALL"
+        elif mr_bear_bounce or (bb_lower < close < bb_mid):
+            bb_bias = "PUT"
+    if ema_21 < close < kc_upper:
+        kc_bias = "CALL"
+    elif kc_lower < close < ema_21:
+        kc_bias = "PUT"
+    _tally(bb_bias)
+    _tally(kc_bias)
+
+    if mr_bull_bounce:
+        # High-probability oversold Bollinger rejection setup overrides stale bearish momentum.
+        bull += 78.0 if mode_name == "reversion" else 54.0
+        bear = min(bear, 10.0) if mode_name == "reversion" else max(0.0, bear * 0.30)
+        votes.append(IndicatorVote("Bollinger Band Reversal", "CALL", 78.0 if mode_name == "reversion" else 54.0, f"Oversold BB bounce (RSI {rsi_14:.1f}, CCI {cci:.0f}, Stoch turning up)"))
+    elif mr_bear_bounce:
+        bear += 78.0 if mode_name == "reversion" else 54.0
+        bull = min(bull, 10.0) if mode_name == "reversion" else max(0.0, bull * 0.30)
+        votes.append(IndicatorVote("Bollinger Band Reversal", "PUT", 78.0 if mode_name == "reversion" else 54.0, f"Overbought BB rejection (RSI {rsi_14:.1f}, CCI {cci:.0f}, Stoch turning down)"))
+    elif pd.notna(bb_upper) and close >= bb_upper:
+        bull = max(0.0, bull - 14.0)
+        votes.append(IndicatorVote("Bollinger & Keltner", "NEUTRAL", -14.0, "Price stretched above upper BB (anti-chase guard)"))
+    elif pd.notna(bb_lower) and close <= bb_lower:
+        bear = max(0.0, bear - 14.0)
+        votes.append(IndicatorVote("Bollinger & Keltner", "NEUTRAL", -14.0, "Price stretched below lower BB (anti-chase guard)"))
+    elif bb_bias == "CALL" and kc_bias == "CALL":
+        bull += 8.0
+        votes.append(IndicatorVote("Bollinger & Keltner", "CALL", 8.0, "Bullish zone inside BB & Keltner channels"))
+    elif bb_bias == "PUT" and kc_bias == "PUT":
+        bear += 8.0
+        votes.append(IndicatorVote("Bollinger & Keltner", "PUT", 8.0, "Bearish zone inside BB & Keltner channels"))
+    elif bb_bias == "CALL" or kc_bias == "CALL":
+        bull += 4.0
+        votes.append(IndicatorVote("Bollinger & Keltner", "CALL", 4.0, "Partial bullish channel alignment"))
+    elif bb_bias == "PUT" or kc_bias == "PUT":
+        bear += 4.0
+        votes.append(IndicatorVote("Bollinger & Keltner", "PUT", 4.0, "Partial bearish channel alignment"))
+    else:
+        votes.append(IndicatorVote("Bollinger & Keltner", "NEUTRAL", 0.0, "Price in neutral channel zone"))
+
+    # 9. Candlestick Price Action (1 signal, max 8)
+    pattern = classify_candle_pattern(
+        float(prev["open"]),
+        float(prev["high"]),
+        float(prev["low"]),
+        float(prev["close"]),
+        float(row["open"]),
+        float(row["high"]),
+        float(row["low"]),
+        close,
+    )
+    if pattern in ("BULLISH_ENGULFING", "BULLISH_PIN", "BULLISH_MOMENTUM"):
+        bull += 8.0
+        _tally("CALL")
+        votes.append(IndicatorVote("Price Action", "CALL", 8.0, f"Candle pattern: {pattern}"))
+    elif pattern in ("BEARISH_ENGULFING", "BEARISH_PIN", "BEARISH_MOMENTUM"):
+        bear += 8.0
+        _tally("PUT")
+        votes.append(IndicatorVote("Price Action", "PUT", 8.0, f"Candle pattern: {pattern}"))
+    else:
+        _tally("NEUTRAL")
+        votes.append(IndicatorVote("Price Action", "NEUTRAL", 0.0, f"Candle pattern: {pattern}"))
+
+    # 10. Volume Flow (MFI 14 when exchange volume exists) & S/R + News-Spike Volatility Guards
+    mfi = float(row["mfi_14"]) if "mfi_14" in df.columns else 50.0
+    has_volume = "volume" in df.columns and float(row["volume"]) > 0.0
+    if has_volume:
+        if 55.0 <= mfi <= 82.0:
+            bull += 5.0
+            _tally("CALL")
+            votes.append(IndicatorVote("Volume Money Flow (MFI)", "CALL", 5.0, f"Buying volume flow (MFI {mfi:.1f})"))
+        elif 18.0 <= mfi <= 45.0:
+            bear += 5.0
+            _tally("PUT")
+            votes.append(IndicatorVote("Volume Money Flow (MFI)", "PUT", 5.0, f"Selling volume flow (MFI {mfi:.1f})"))
+        else:
+            _tally("NEUTRAL")
+            votes.append(IndicatorVote("Volume Money Flow (MFI)", "NEUTRAL", 0.0, f"Volume flow neutral (MFI {mfi:.1f})"))
+
+    atr = float(row["atr_14"]) if "atr_14" in df.columns else 0.0
+    bar_range = float(row["high"]) - float(row["low"])
+    if atr > 0.0 and bar_range > 2.6 * atr:
+        bull = max(0.0, bull - 18.0)
+        bear = max(0.0, bear - 18.0)
+        votes.append(IndicatorVote("Volatility Spike Guard", "NEUTRAL", -18.0, "Abnormal news/spike candle (>2.6x ATR)"))
+
+    if atr > 0.0 and mode_name != "reversion" and "swing_high_20" in df.columns:
+        sh = float(row["swing_high_20"])
+        sl = float(row["swing_low_20"])
+        if bull > bear and (sh - close) < 0.25 * atr and close < sh:
+            bull = max(0.0, bull - 14.0)
+            votes.append(IndicatorVote("S/R Proximity Guard", "NEUTRAL", -14.0, f"Close right below 20-bar resistance ({sh:.5g})"))
+        elif bear > bull and (close - sl) < 0.25 * atr and close > sl:
+            bear = max(0.0, bear - 14.0)
+            votes.append(IndicatorVote("S/R Proximity Guard", "NEUTRAL", -14.0, f"Close right above 20-bar support ({sl:.5g})"))
+
+    # 11. Anti-Chase Trend Pullback Guard: avoid firing trend continuation right after 3+ consecutive same-side bars
+    if idx >= 3 and not mr_bull_bounce and not mr_bear_bounce:
+        c0 = float(df["close"].iloc[idx]) > float(df["open"].iloc[idx])
+        c1 = float(df["close"].iloc[idx - 1]) > float(df["open"].iloc[idx - 1])
+        c2 = float(df["close"].iloc[idx - 2]) > float(df["open"].iloc[idx - 2])
+        if c0 and c1 and c2 and bull > bear:
+            bull = max(0.0, bull - 16.0)
+            votes.append(IndicatorVote("Exhaustion Guard", "NEUTRAL", -16.0, "3 consecutive green bars (pullback risk)"))
+        elif (not c0) and (not c1) and (not c2) and bear > bull:
+            bear = max(0.0, bear - 16.0)
+            votes.append(IndicatorVote("Exhaustion Guard", "NEUTRAL", -16.0, "3 consecutive red bars (bounce risk)"))
+
+    if mode_name == "reversion" and not mr_bull_bounce and not mr_bear_bounce:
+        # In pure reversion mode, filter out mid-range trend noise so only extreme band setups fire.
+        bull = min(bull, 45.0)
+        bear = min(bear, 45.0)
+
+    bull = min(100.0, bull)
+    bear = min(100.0, bear)
+    is_choppy = bb_width_pct < mode_cfg["min_bb_width_pct"]
+    dominant = max(bull, bear)
+    opposite = min(bull, bear)
+    confidence = round(max(0.0, min(99.0, dominant * 0.8 + (dominant - opposite) * 0.3)), 1)
+
+    signal = "WAIT"
+    if not is_choppy and (dominant - opposite) >= mode_cfg["min_margin"] and confidence >= mode_cfg["min_confidence"]:
+        signal = "CALL" if bull > bear else "PUT"
+
+    return {
+        "signal": signal,
+        "confidence": confidence,
+        "bull_score": round(bull, 1),
+        "bear_score": round(bear, 1),
+        "is_choppy": is_choppy,
+        "candle_pattern": pattern,
+        "votes": votes,
+        "indicator_consensus": {
+            "total_checked": ind_calls + ind_puts + ind_neutrals,
+            "call_votes": ind_calls,
+            "put_votes": ind_puts,
+            "neutral_votes": ind_neutrals,
+        },
+    }
+
+
+def run_backtest(
+    enriched_df: pd.DataFrame,
+    mode_cfg: Dict[str, float],
+    expiry_candles: int = 1,
+    end_idx: Optional[int] = None,
+    mode_name: str = "balanced",
+) -> BacktestSummary:
+    """Evaluate historical signal accuracy over completed bars without lookahead bias."""
+    limit_idx = end_idx if end_idx is not None else len(enriched_df) - 1
+    start_idx = max(55, limit_idx - 220)
+    last_entry_idx = limit_idx - expiry_candles
+
+    if last_entry_idx <= start_idx:
+        return BacktestSummary(0, expiry_candles, 0, 0, 0, 0, None)
+
+    wins = 0
+    losses = 0
+    ties = 0
+    signals_found = 0
+    tested_bars = last_entry_idx - start_idx + 1
+
+    for idx in range(start_idx, last_entry_idx + 1):
+        res = _score_bar(enriched_df, idx, mode_cfg, mode_name=mode_name)
+        sig = res["signal"]
+        if sig == "WAIT":
+            continue
+        signals_found += 1
+        entry = float(enriched_df["close"].iloc[idx])
+        exit_price = float(enriched_df["close"].iloc[idx + expiry_candles])
+        if exit_price == entry:
+            ties += 1
+        elif (sig == "CALL" and exit_price > entry) or (sig == "PUT" and exit_price < entry):
+            wins += 1
+        else:
+            losses += 1
+
+    decided = wins + losses
+    win_rate = round((wins / decided) * 100.0, 1) if decided > 0 else None
+    return BacktestSummary(
+        tested_bars=tested_bars,
+        expiry_candles=expiry_candles,
+        signals_found=signals_found,
+        wins=wins,
+        losses=losses,
+        ties=ties,
+        win_rate_pct=win_rate,
+    )
+
+
+_HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def parse_target_hhmm(target_time_hhmm: str) -> tuple[int, int]:
+    """Validate and parse an HH:MM clock string."""
+    match = _HHMM_RE.match(target_time_hhmm.strip())
+    if not match:
+        raise ValueError("target_time must be in HH:MM 24-hour format (e.g. 11:46)")
+    return int(match.group(1)), int(match.group(2))
+
+
+def _build_target_projection(
+    enriched: pd.DataFrame,
+    eval_idx: int,
+    scored: Dict[str, Any],
+    mode_cfg: Dict[str, float],
+    series: MarketSeries,
+    target_time_hhmm: Optional[str],
+    tz_offset_minutes: int,
+) -> tuple[Optional[Dict[str, Any]], Optional[int]]:
+    """Map a user-entered local clock HH:MM to future candle projection or past bar review."""
+    if not target_time_hhmm:
+        return None, None
+
+    hh, mm = parse_target_hhmm(target_time_hhmm)
+    tf_sec = series.timeframe.seconds
+    now_local = series.fetched_at_utc - timedelta(minutes=tz_offset_minutes)
+    target_local = now_local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+
+    raw_diff = (target_local - now_local).total_seconds()
+    if raw_diff < -12 * 3600:
+        target_local += timedelta(days=1)
+
+    epoch_local = int(now_local.timestamp())
+    bar_floor_epoch = epoch_local - (epoch_local % tf_sec)
+    current_bar_local_start = now_local.fromtimestamp(bar_floor_epoch, tz=now_local.tzinfo)
+    bar_diff_sec = (target_local - current_bar_local_start).total_seconds()
+    window_end = target_local + timedelta(seconds=tf_sec)
+    window_label = f"{target_local.strftime('%H:%M')} - {window_end.strftime('%H:%M')}"
+
+    # Past bar lookup when target time is earlier than current forming candle
+    if bar_diff_sec < 0:
+        target_utc = target_local + timedelta(minutes=tz_offset_minutes)
+        timestamps = enriched["timestamp"]
+        hist_idx = None
+        for i in range(56, len(enriched)):
+            bar_ts = timestamps.iloc[i].to_pydatetime()
+            if 0.0 <= (target_utc - bar_ts).total_seconds() < tf_sec:
+                hist_idx = i
+                break
+        if hist_idx is None:
+            return {
+                "target_hhmm": f"{hh:02d}:{mm:02d}",
+                "mode": "past_missing",
+                "projected_candle": "NOT IN WINDOW",
+                "horizon_candles": 0,
+                "window_label": window_label,
+                "note": f"No fetched {series.timeframe.code} bar matches {hh:02d}:{mm:02d}. Pick an upcoming minute/hour or earlier bar within range.",
+                "actual_candle": None,
+            }, None
+
+        pre_score = _score_bar(enriched, hist_idx - 1, mode_cfg)
+        actual_row = enriched.iloc[hist_idx]
+        a_open = round(float(actual_row["open"]), series.pair.decimals)
+        a_close = round(float(actual_row["close"]), series.pair.decimals)
+        actual_dir = "GREEN" if a_close > a_open else ("RED" if a_close < a_open else "DOJI")
+        pre_proj = (
+            "GREEN (CALL ▲)"
+            if pre_score["signal"] == "CALL"
+            else ("RED (PUT ▼)" if pre_score["signal"] == "PUT" else "WAIT / UNCERTAIN")
+        )
+        return {
+            "target_hhmm": f"{hh:02d}:{mm:02d}",
+            "mode": "past_review",
+            "projected_candle": pre_proj,
+            "horizon_candles": 0,
+            "window_label": window_label,
+            "note": f"Past candle review: pre-bar signal was {pre_score['signal']} ({pre_score['confidence']}%); actual candle formed {actual_dir} ({a_open} -> {a_close}).",
+            "actual_candle": {"direction": actual_dir, "open": a_open, "close": a_close},
+        }, None
+
+    # Future or current forming candle projection
+    horizon = max(1, math.ceil(bar_diff_sec / tf_sec)) if bar_diff_sec > 0 else 1
+    if horizon > 15:
+        return {
+            "target_hhmm": f"{hh:02d}:{mm:02d}",
+            "mode": "too_far",
+            "projected_candle": "WAIT / TOO FAR",
+            "horizon_candles": horizon,
+            "window_label": window_label,
+            "note": f"{hh:02d}:{mm:02d} is {horizon} candles ahead on {series.timeframe.code} (max reliable horizon: 15 candles). Switch to a larger timeframe or closer time.",
+            "actual_candle": None,
+        }, None
+
+    if series.is_stale or scored["is_choppy"] or scored["signal"] == "WAIT":
+        proj_label = "WAIT / UNCERTAIN"
+    elif scored["signal"] == "CALL":
+        proj_label = "GREEN (CALL ▲)"
+    else:
+        proj_label = "RED (PUT ▼)"
+
+    note = (
+        f"Target {hh:02d}:{mm:02d} ({window_label}) is {horizon} candle(s) ahead on {series.timeframe.code}. "
+        f"Projected candle bias: {proj_label} ({scored['confidence']}% confluence)."
+    )
+    return {
+        "target_hhmm": f"{hh:02d}:{mm:02d}",
+        "mode": "future",
+        "projected_candle": proj_label,
+        "horizon_candles": horizon,
+        "window_label": window_label,
+        "note": note,
+        "actual_candle": None,
+    }, horizon
+
+
+def analyze_market_series(
+    series: MarketSeries,
+    mode: str = "balanced",
+    expiry_candles: int = 1,
+    chart_bars: int = 90,
+    htf_series: Optional[MarketSeries] = None,
+    target_time_hhmm: Optional[str] = None,
+    tz_offset_minutes: int = 0,
+) -> SignalAnalysis:
+    """Analyze a validated MarketSeries and produce a non-repainting signal report."""
+    if mode not in STRATEGY_MODES:
+        raise ValueError(f"Unsupported strategy mode: {mode}")
+    if not (1 <= expiry_candles <= 15):
+        raise ValueError("expiry_candles must be between 1 and 15")
+
+    mode_cfg = STRATEGY_MODES[mode]
+    enriched = enrich_indicators(series.df)
+
+    # Evaluate the latest confirmed candle: if the last candle was still forming when fetched, step back 1 bar.
+    latest_ts = enriched["timestamp"].iloc[-1].to_pydatetime()
+    last_bar_age = (series.fetched_at_utc - latest_ts).total_seconds()
+    if last_bar_age < series.timeframe.seconds and len(enriched) >= 62:
+        eval_idx = len(enriched) - 2
+    else:
+        eval_idx = len(enriched) - 1
+
+    scored = _score_bar(enriched, eval_idx, mode_cfg, mode_name=mode)
+    htf_tf, htf_bias, htf_detail = _compute_htf_bias(htf_series)
+
+    # Apply optional higher-timeframe confirmation adjustment.
+    if htf_bias in ("CALL", "PUT"):
+        bull_s = scored["bull_score"]
+        bear_s = scored["bear_score"]
+        if htf_bias == "CALL":
+            scored["indicator_consensus"]["total_checked"] += 1
+            scored["indicator_consensus"]["call_votes"] += 1
+            if bull_s > bear_s:
+                bull_s = min(100.0, bull_s + 6.0)
+                scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "CALL", 6.0, htf_detail))
+            else:
+                bear_s = max(0.0, bear_s - (14.0 if mode == "strict" else 8.0))
+                scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "CALL", -8.0, f"Conflicts with {htf_detail}"))
+        else:
+            scored["indicator_consensus"]["total_checked"] += 1
+            scored["indicator_consensus"]["put_votes"] += 1
+            if bear_s > bull_s:
+                bear_s = min(100.0, bear_s + 6.0)
+                scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "PUT", 6.0, htf_detail))
+            else:
+                bull_s = max(0.0, bull_s - (14.0 if mode == "strict" else 8.0))
+                scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "PUT", -8.0, f"Conflicts with {htf_detail}"))
+
+        scored["bull_score"] = round(bull_s, 1)
+        scored["bear_score"] = round(bear_s, 1)
+        dom = max(bull_s, bear_s)
+        opp = min(bull_s, bear_s)
+        scored["confidence"] = round(max(0.0, min(99.0, dom * 0.75 + (dom - opp) * 0.35)), 1)
+        scored["signal"] = "WAIT"
+        if not scored["is_choppy"] and (dom - opp) >= mode_cfg["min_margin"] and scored["confidence"] >= mode_cfg["min_confidence"]:
+            scored["signal"] = "CALL" if bull_s > bear_s else "PUT"
+
+    target_projection, target_horizon = _build_target_projection(
+        enriched,
+        eval_idx,
+        scored,
+        mode_cfg,
+        series,
+        target_time_hhmm,
+        tz_offset_minutes,
+    )
+    effective_expiry = target_horizon if target_horizon is not None else expiry_candles
+    if target_projection and target_projection["mode"] == "too_far":
+        scored["signal"] = "WAIT"
+
+    backtest = run_backtest(enriched, mode_cfg, expiry_candles=effective_expiry, end_idx=eval_idx, mode_name=mode)
+
+    # Calibrate confidence & grade using actual recent historical win-rate on this pair + timeframe.
+    decided = backtest.wins + backtest.losses
+    wr = backtest.win_rate_pct
+    signal_grade = "WAIT"
+    edge_note = ""
+    if scored["signal"] != "WAIT":
+        if decided >= 10 and wr is not None and wr < 45.0:
+            scored["confidence"] = round(min(scored["confidence"], wr + 10.0), 1)
+            if mode == "strict":
+                scored["signal"] = "WAIT"
+                signal_grade = "WAIT"
+                edge_note = f"Blocked by Strict quality gate (recent win rate {wr}% < 45% on {series.timeframe.code}). Try Reversion mode or 5m/15m."
+            else:
+                signal_grade = "LOW EDGE"
+                edge_note = f" Low recent win rate ({wr}% on {series.timeframe.code}) — try Reversion mode or higher TF."
+        elif wr is not None and decided >= 8 and wr >= 55.0 and scored["confidence"] >= 70.0 and (htf_bias in (None, "NEUTRAL", scored["signal"])):
+            signal_grade = "GRADE A+"
+        elif (wr is not None and decided >= 8 and wr >= 51.0) or scored["confidence"] >= 72.0:
+            signal_grade = "GRADE A"
+        else:
+            signal_grade = "GRADE B"
+
+    if target_projection and target_projection["mode"] == "future":
+        if scored["signal"] == "WAIT":
+            target_projection["projected_candle"] = "WAIT / UNCERTAIN"
+            if edge_note:
+                target_projection["note"] = edge_note
+        elif edge_note:
+            target_projection["note"] = f"{target_projection['note']} ({edge_note.strip()})"
+
+    eval_row = enriched.iloc[eval_idx]
+    latest_row = enriched.iloc[-1]
+    candle_time_utc = eval_row["timestamp"].to_pydatetime().isoformat()
+    latest_time_utc = latest_row["timestamp"].to_pydatetime().isoformat()
+
+    if series.is_stale:
+        scored["signal"] = "WAIT"
+        signal_grade = "WAIT"
+        summary_reason = f"Stale feed (no live trade signal): {series.stale_reason}"
+    elif target_projection and target_projection["mode"] == "too_far":
+        signal_grade = "WAIT"
+        summary_reason = target_projection["note"]
+    elif scored["is_choppy"]:
+        signal_grade = "WAIT"
+        summary_reason = (
+            f"Low volatility / sideways chop (BB width {float(eval_row['bb_width_pct']):.3f}% < "
+            f"{mode_cfg['min_bb_width_pct']:.2f}%). Waiting for cleaner breakout."
+        )
+    elif scored["signal"] == "WAIT":
+        summary_reason = edge_note or (
+            f"Mixed signals (Bull {scored['bull_score']:.0f} vs Bear {scored['bear_score']:.0f}). "
+            f"Confluence below {mode_cfg['min_confidence']:.0f}% threshold."
+        )
+    else:
+        cons = scored["indicator_consensus"]
+        aligned = [v.name for v in scored["votes"] if v.bias == scored["signal"]]
+        summary_reason = (
+            f"[{signal_grade}] {scored['signal']} confluence ({scored['confidence']:.1f}%, "
+            f"{cons['call_votes'] if scored['signal'] == 'CALL' else cons['put_votes']}/{cons['total_checked']} indicators) "
+            f"backed by: {', '.join(aligned[:5])}.{edge_note}"
+        )
+
+    expiry_minutes = (series.timeframe.seconds // 60) * effective_expiry
+    suggested_expiry = (
+        f"{effective_expiry} candle ({expiry_minutes}m)"
+        if expiry_minutes < 60
+        else f"{effective_expiry} candle ({expiry_minutes // 60}h)"
+    )
+
+    tail = enriched.iloc[max(0, len(enriched) - chart_bars) :]
+    recent_candles: List[Dict[str, Any]] = []
+    for _, r in tail.iterrows():
+        recent_candles.append(
+            {
+                "time": r["timestamp"].to_pydatetime().isoformat(),
+                "open": round(float(r["open"]), series.pair.decimals),
+                "high": round(float(r["high"]), series.pair.decimals),
+                "low": round(float(r["low"]), series.pair.decimals),
+                "close": round(float(r["close"]), series.pair.decimals),
+                "ema_9": round(float(r["ema_9"]), series.pair.decimals),
+                "ema_21": round(float(r["ema_21"]), series.pair.decimals),
+                "ema_50": round(float(r["ema_50"]), series.pair.decimals),
+                "ema_200": round(float(r["ema_200"]), series.pair.decimals),
+                "supertrend": round(float(r["supertrend"]), series.pair.decimals),
+                "supertrend_dir": int(r["supertrend_dir"]),
+                "bb_upper": round(float(r["bb_upper"]), series.pair.decimals) if pd.notna(r["bb_upper"]) else None,
+                "bb_lower": round(float(r["bb_lower"]), series.pair.decimals) if pd.notna(r["bb_lower"]) else None,
+                "rsi_14": round(float(r["rsi_14"]), 2),
+                "macd_hist": round(float(r["macd_hist"]), 6),
+            }
+        )
+
+    metrics = {
+        "ema_9": round(float(eval_row["ema_9"]), series.pair.decimals),
+        "ema_21": round(float(eval_row["ema_21"]), series.pair.decimals),
+        "ema_50": round(float(eval_row["ema_50"]), series.pair.decimals),
+        "ema_200": round(float(eval_row["ema_200"]), series.pair.decimals),
+        "adx_14": round(float(eval_row["adx_14"]), 2),
+        "rsi_14": round(float(eval_row["rsi_14"]), 2),
+        "macd": round(float(eval_row["macd"]), 6),
+        "macd_signal": round(float(eval_row["macd_signal"]), 6),
+        "stoch_k": round(float(eval_row["stoch_k"]), 2),
+        "stoch_d": round(float(eval_row["stoch_d"]), 2),
+        "cci_20": round(float(eval_row["cci_20"]), 2),
+        "mfi_14": round(float(eval_row["mfi_14"]), 2),
+        "bb_width_pct": round(float(eval_row["bb_width_pct"]), 4),
+        "atr_pct": round(float(eval_row["atr_pct"]), 4),
+    }
+
+    support_level = round(float(eval_row["swing_low_20"]), series.pair.decimals)
+    resistance_level = round(float(eval_row["swing_high_20"]), series.pair.decimals)
+
+    return SignalAnalysis(
+        pair=series.pair.pair,
+        category=series.pair.category,
+        provider=series.pair.provider,
+        timeframe=series.timeframe.code,
+        strategy_mode=mode,
+        signal=scored["signal"],
+        confidence=scored["confidence"],
+        bull_score=scored["bull_score"],
+        bear_score=scored["bear_score"],
+        entry_price=round(float(eval_row["close"]), series.pair.decimals),
+        live_price=round(float(latest_row["close"]), series.pair.decimals),
+        decimals=series.pair.decimals,
+        candle_time_utc=candle_time_utc,
+        latest_time_utc=latest_time_utc,
+        candle_pattern=scored["candle_pattern"],
+        is_choppy=scored["is_choppy"],
+        is_stale=series.is_stale,
+        stale_reason=series.stale_reason,
+        suggested_expiry=suggested_expiry,
+        summary_reason=summary_reason,
+        htf_timeframe=htf_tf,
+        htf_bias=htf_bias,
+        signal_grade=signal_grade,
+        support_level=support_level,
+        resistance_level=resistance_level,
+        indicator_consensus=scored["indicator_consensus"],
+        target_projection=target_projection,
+        votes=scored["votes"],
+        metrics=metrics,
+        backtest=backtest,
+        recent_candles=recent_candles,
+    )

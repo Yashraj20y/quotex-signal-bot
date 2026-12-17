@@ -1,0 +1,1023 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quotex Real-Market Signal Scanner</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --surface: #131b2c;
+      --surface-2: #19243a;
+      --border: #263552;
+      --text: #e6edf7;
+      --muted: #8ea0bd;
+      --call: #10b981;
+      --call-bg: rgba(16, 185, 129, 0.14);
+      --put: #ef4444;
+      --put-bg: rgba(239, 68, 68, 0.14);
+      --wait: #f59e0b;
+      --wait-bg: rgba(245, 158, 11, 0.12);
+      --accent: #38bdf8;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+
+    .brand { display: flex; align-items: center; gap: 11px; }
+    .logo-dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--call); box-shadow: 0 0 12px var(--call);
+    }
+    .brand h1 { margin: 0; font-size: 17px; font-weight: 700; }
+    .brand .sub { font-size: 12px; color: var(--muted); }
+
+    .controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 9px; }
+
+    label.ctrl {
+      display: flex; flex-direction: column;
+      font-size: 11px; color: var(--muted); gap: 3px;
+    }
+
+    select, input, button {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    input[type="number"] {
+      width: 58px;
+      text-align: center;
+      font-weight: 600;
+      cursor: text;
+    }
+
+    .hhmm-box {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .mini-btn {
+      padding: 7px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+
+    .target-card {
+      padding: 12px 15px;
+      border-radius: 10px;
+      background: #101828;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+
+    button.primary {
+      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      border: none;
+      font-weight: 600;
+      padding: 9px 16px;
+      color: #fff;
+    }
+
+    button.secondary {
+      background: var(--surface-2);
+      border: 1px solid #33486e;
+      font-weight: 600;
+      padding: 8px 13px;
+    }
+
+    button:hover { opacity: 0.94; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .notice {
+      margin: 12px 20px 0;
+      padding: 10px 14px;
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 10px;
+      font-size: 12px;
+      color: #cbd5e1;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .notice strong { color: var(--accent); }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      gap: 16px;
+      padding: 16px 20px 26px;
+      max-width: 1540px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1050px) { .layout { grid-template-columns: 1fr; } }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .panel-head {
+      padding: 11px 15px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .panel-title { font-size: 14px; font-weight: 600; }
+
+    .tabs { display: flex; flex-wrap: wrap; gap: 5px; }
+    .tab {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 4px 9px;
+      font-size: 11px;
+      border-radius: 999px;
+    }
+    .tab.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .pair-list { max-height: 760px; overflow-y: auto; }
+    .pair-row {
+      padding: 11px 15px;
+      border-bottom: 1px solid rgba(38, 53, 82, 0.6);
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .pair-row:hover { background: rgba(255, 255, 255, 0.03); }
+    .pair-row.selected { background: rgba(56, 189, 248, 0.1); border-left: 3px solid var(--accent); }
+
+    .pair-name { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 7px; }
+    .cat-tag, .stale-tag, .htf-tag {
+      font-size: 10px; padding: 1px 6px; border-radius: 4px;
+      background: var(--surface-2); color: var(--muted);
+    }
+    .stale-tag { background: var(--wait-bg); color: var(--wait); }
+    .htf-tag.CALL { background: var(--call-bg); color: var(--call); }
+    .htf-tag.PUT { background: var(--put-bg); color: var(--put); }
+    .grade-tag { font-size: 10px; padding: 1px 6px; border-radius: 4px; font-weight: 700; }
+    .grade-tag.high { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .grade-tag.mid { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
+    .grade-tag.low { background: rgba(239, 68, 68, 0.15); color: #f87171; }
+
+    .pair-meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
+
+    .badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 74px; padding: 4px 10px; border-radius: 8px;
+      font-weight: 700; font-size: 12px; letter-spacing: 0.3px;
+    }
+    .badge.CALL { background: var(--call-bg); color: var(--call); border: 1px solid rgba(16, 185, 129, 0.35); }
+    .badge.PUT { background: var(--put-bg); color: var(--put); border: 1px solid rgba(239, 68, 68, 0.35); }
+    .badge.WAIT { background: var(--wait-bg); color: var(--wait); border: 1px solid rgba(245, 158, 11, 0.3); }
+
+    .detail-wrap { padding: 15px; display: flex; flex-direction: column; gap: 14px; }
+
+    .hero-signal {
+      display: grid; grid-template-columns: 1fr auto; gap: 14px;
+      padding: 14px 16px; border-radius: 12px;
+      background: var(--surface-2); border: 1px solid var(--border); align-items: center;
+    }
+    .hero-signal.CALL { border-color: rgba(16, 185, 129, 0.45); background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), var(--surface-2)); }
+    .hero-signal.PUT { border-color: rgba(239, 68, 68, 0.45); background: linear-gradient(135deg, rgba(239, 68, 68, 0.12), var(--surface-2)); }
+
+    .hero-title { font-size: 21px; font-weight: 700; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .hero-reason { font-size: 13px; color: #cbd5e1; margin-top: 6px; }
+
+    .consensus-bar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      padding: 9px 12px; border-radius: 9px;
+      background: #101828; border: 1px solid var(--border);
+      font-size: 12.5px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+      gap: 9px;
+    }
+    .kpi {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+    }
+    .kpi .k-label { font-size: 11px; color: var(--muted); }
+    .kpi .k-val { font-size: 15px; font-weight: 700; margin-top: 2px; }
+
+    .chart-box {
+      position: relative;
+      background: #0d1422;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+    }
+    .chart-legend {
+      display: flex; flex-wrap: wrap; justify-content: space-between;
+      align-items: center; font-size: 11.5px; color: var(--muted);
+      margin-bottom: 6px; gap: 8px;
+    }
+    .legend-items { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .overlay-toggle {
+      display: inline-flex; align-items: center; gap: 4px; cursor: pointer; user-select: none;
+    }
+    .dot-i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
+
+    canvas#priceChart { width: 100%; height: 370px; display: block; }
+
+    .votes-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .votes-table th, .votes-table td {
+      padding: 8px 9px;
+      border-bottom: 1px solid rgba(38, 53, 82, 0.7);
+      text-align: left;
+    }
+    .votes-table th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+    .muted { color: var(--muted); }
+    .empty-state { padding: 36px 18px; text-align: center; color: var(--muted); }
+    .error-banner {
+      margin: 10px 20px 0; padding: 10px 14px; border-radius: 8px;
+      background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fecaca; font-size: 12.5px; display: none;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="logo-dot" id="statusDot"></span>
+      <div>
+        <h1>Quotex Real-Market Signal Scanner</h1>
+        <div class="sub" id="scanStatus">Pair aur Minute/Hour select karke "Scan Selected Pair" dabayein</div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <label class="ctrl">
+        Selected Pair
+        <select id="pairSelect">
+          {% for p in pairs %}
+          <option value="{{ p.pair }}" {% if p.pair == 'XAU/USD' %}selected{% endif %}>{{ p.pair }} ({{ p.category }})</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="ctrl">
+        Candle (Min / Hr)
+        <select id="timeframeSelect">
+          <optgroup label="Minutes">
+            {% for tf in minute_timeframes %}
+            <option value="{{ tf.code }}">{{ tf.label }}</option>
+            {% endfor %}
+          </optgroup>
+          <optgroup label="Hours">
+            {% for tf in hour_timeframes %}
+            <option value="{{ tf.code }}">{{ tf.label }}</option>
+            {% endfor %}
+          </optgroup>
+        </select>
+      </label>
+
+      <label class="ctrl">
+        Strategy Mode
+        <select id="modeSelect">
+          <option value="balanced" selected>Balanced (Trend + Reversal)</option>
+          <option value="reversion">Reversion (BB Extreme · High Accuracy)</option>
+          <option value="strict">Strict (70%+ Confluence)</option>
+        </select>
+      </label>
+
+      <label class="ctrl">
+        Expiry
+        <select id="expirySelect">
+          <option value="1">1 Candle</option>
+          <option value="2">2 Candles</option>
+          <option value="3">3 Candles</option>
+        </select>
+      </label>
+
+      <label class="ctrl">
+        Target Time (HH : MM)
+        <div class="hhmm-box">
+          <input type="number" id="targetHour" min="0" max="23" value="11" title="Hour (00-23)" />
+          <span>:</span>
+          <input type="number" id="targetMinute" min="0" max="59" value="46" title="Minute (00-59)" />
+          <button type="button" id="plusMinBtn" class="mini-btn" title="Add 1 minute">+1m</button>
+          <button type="button" id="nowMinBtn" class="mini-btn" title="Set to current time + 1m">Now+1m</button>
+        </div>
+      </label>
+
+      <label class="ctrl">
+        HTF Sync
+        <select id="htfSyncSelect">
+          <option value="1" selected>On (Multi-TF)</option>
+          <option value="0">Off</option>
+        </select>
+      </label>
+
+      <label class="ctrl">
+        Scan Mode
+        <select id="autoScanSelect">
+          <option value="0" selected>On-Demand (Manual)</option>
+          <option value="30">Auto 30s (Selected)</option>
+          <option value="60">Auto 60s (Selected)</option>
+        </select>
+      </label>
+
+      <button id="soundToggle" title="Toggle alert chime">Sound: On</button>
+      <button id="scanSelectedBtn" class="primary">Scan Selected Pair</button>
+      <button id="scanAllBtn" class="secondary">Scan All Pairs</button>
+    </div>
+  </header>
+
+  <div class="notice">
+    <div>
+      <strong>Real-Market Read-Only Scanner:</strong> Uses official Yahoo Finance (Forex), Bybit/Binance (Spot Gold XAU/USD &amp; Crypto) feeds. Does <strong>not</strong> auto-trade or connect to Quotex private/OTC feeds.
+    </div>
+    <div>
+      <strong>Chart &amp; Signal Scope:</strong> Quotex ke internal/OTC charts yahan embed nahi kiye ja sakte; yeh live real-market candlestick chart hai. Signal sirf jab aap <strong>Scan</strong> dabayein tabhi update hota hai.
+    </div>
+  </div>
+
+  <div class="error-banner" id="errorBanner"></div>
+
+  <main class="layout">
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Scanned Signals (<span id="pairCount">0</span>)</div>
+        <div class="tabs" id="filterTabs">
+          <button class="tab active" data-filter="ALL">All</button>
+          <button class="tab" data-filter="HQ">High Quality (A+/A)</button>
+          <button class="tab" data-filter="SIGNALS">CALL/PUT</button>
+          <button class="tab" data-filter="Forex">Forex</button>
+          <button class="tab" data-filter="Crypto">Crypto</button>
+          <button class="tab" data-filter="Commodity">Gold</button>
+        </div>
+      </div>
+      <div class="pair-list" id="pairList">
+        <div class="empty-state">Click <strong>Scan Selected Pair</strong> to scan.</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title" id="detailHeader">Real-Market Candlestick Chart &amp; Analysis</div>
+        <div id="candleCountdown" style="font-size:12px;color:var(--accent);font-weight:600;"></div>
+      </div>
+      <div class="detail-wrap" id="detailWrap">
+        <div class="empty-state">Pair aur Minute/Hour select karke <strong>Scan Selected Pair</strong> dabayein.</div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      results: [],
+      selectedPair: document.getElementById("pairSelect").value,
+      filter: "ALL",
+      soundOn: true,
+      autoTimer: null,
+      countdownTimer: null,
+      isScanning: false,
+      overlays: { ema: true, ema200: true, st: true, bb: true },
+    };
+
+    const els = {
+      pairSelect: document.getElementById("pairSelect"),
+      timeframe: document.getElementById("timeframeSelect"),
+      mode: document.getElementById("modeSelect"),
+      expiry: document.getElementById("expirySelect"),
+      targetHour: document.getElementById("targetHour"),
+      targetMinute: document.getElementById("targetMinute"),
+      plusMinBtn: document.getElementById("plusMinBtn"),
+      nowMinBtn: document.getElementById("nowMinBtn"),
+      htfSync: document.getElementById("htfSyncSelect"),
+      autoScan: document.getElementById("autoScanSelect"),
+      scanSelectedBtn: document.getElementById("scanSelectedBtn"),
+      scanAllBtn: document.getElementById("scanAllBtn"),
+      soundToggle: document.getElementById("soundToggle"),
+      scanStatus: document.getElementById("scanStatus"),
+      statusDot: document.getElementById("statusDot"),
+      errorBanner: document.getElementById("errorBanner"),
+      pairList: document.getElementById("pairList"),
+      pairCount: document.getElementById("pairCount"),
+      detailWrap: document.getElementById("detailWrap"),
+      detailHeader: document.getElementById("detailHeader"),
+      candleCountdown: document.getElementById("candleCountdown"),
+      filterTabs: document.getElementById("filterTabs"),
+    };
+
+    function getTargetHHMM() {
+      const h = Math.max(0, Math.min(23, parseInt(els.targetHour.value || "0", 10) || 0));
+      const m = Math.max(0, Math.min(59, parseInt(els.targetMinute.value || "0", 10) || 0));
+      els.targetHour.value = String(h).padStart(2, "0");
+      els.targetMinute.value = String(m).padStart(2, "0");
+      return `${els.targetHour.value}:${els.targetMinute.value}`;
+    }
+
+    function setNowPlusOne() {
+      const d = new Date(Date.now() + 60000);
+      els.targetHour.value = String(d.getHours()).padStart(2, "0");
+      els.targetMinute.value = String(d.getMinutes()).padStart(2, "0");
+    }
+
+    const TF_SECONDS = { "1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400 };
+
+    function playChime() {
+      if (!state.soundOn) return;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(740, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(980, ctx.currentTime + 0.14);
+        gain.gain.setValueAtTime(0.06, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.26);
+      } catch (_) {}
+    }
+
+    function fmtTime(isoStr) {
+      if (!isoStr) return "-";
+      return new Date(isoStr).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+
+    function updateCountdown(tfCode) {
+      if (state.countdownTimer) clearInterval(state.countdownTimer);
+      const period = TF_SECONDS[tfCode] || 60;
+      const tick = () => {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const rem = period - (nowSec % period);
+        const hrs = Math.floor(rem / 3600);
+        const mins = Math.floor((rem % 3600) / 60);
+        const secs = rem % 60;
+        const txt = hrs > 0
+          ? `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+          : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+        els.candleCountdown.textContent = `Candle Close: ${txt}`;
+      };
+      tick();
+      state.countdownTimer = setInterval(tick, 1000);
+    }
+
+    function filteredResults() {
+      return state.results.filter((r) => {
+        if (state.filter === "ALL") return true;
+        if (state.filter === "HQ") return (r.signal === "CALL" || r.signal === "PUT") && (r.signal_grade === "GRADE A+" || r.signal_grade === "GRADE A");
+        if (state.filter === "SIGNALS") return r.signal === "CALL" || r.signal === "PUT";
+        return r.category === state.filter;
+      });
+    }
+
+    function gradeBadgeHtml(grade) {
+      if (!grade || grade === "WAIT") return "";
+      const cls = (grade === "GRADE A+" || grade === "GRADE A") ? "high" : (grade === "GRADE B" ? "mid" : "low");
+      return `<span class="grade-tag ${cls}">${grade}</span>`;
+    }
+
+    function renderPairList() {
+      const items = filteredResults();
+      els.pairCount.textContent = items.length;
+      if (!items.length) {
+        els.pairList.innerHTML = `<div class="empty-state">Is filter ke liye koi scanned signal nahi hai.</div>`;
+        return;
+      }
+
+      els.pairList.innerHTML = items
+        .map((r) => {
+          const isSel = r.pair === state.selectedPair ? "selected" : "";
+          const btText = r.backtest && r.backtest.win_rate_pct !== null
+            ? `Hist Win: ${r.backtest.win_rate_pct}% (${r.backtest.wins}W/${r.backtest.losses}L)`
+            : "Hist Win: N/A";
+          const staleBadge = r.is_stale ? `<span class="stale-tag">CLOSED / STALE</span>` : "";
+          const htfBadge = r.htf_bias ? `<span class="htf-tag ${r.htf_bias}">HTF ${r.htf_timeframe}:${r.htf_bias}</span>` : "";
+          const sigLabel = r.signal === "CALL" ? "CALL ▲" : r.signal === "PUT" ? "PUT ▼" : "WAIT";
+          return `
+            <div class="pair-row ${isSel}" data-pair="${r.pair}">
+              <div>
+                <div class="pair-name">
+                  <span>${r.pair}</span>
+                  <span class="cat-tag">${r.category}</span>
+                  ${gradeBadgeHtml(r.signal_grade)}
+                  ${htfBadge}
+                  ${staleBadge}
+                </div>
+                <div class="pair-meta">
+                  Price: <strong>${r.live_price}</strong> · Conf: ${r.confidence}% · ${btText}
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;">
+                <span class="badge ${r.signal}">${sigLabel}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      document.querySelectorAll(".pair-row").forEach((el) => {
+        el.addEventListener("click", () => {
+          state.selectedPair = el.getAttribute("data-pair");
+          els.pairSelect.value = state.selectedPair;
+          renderPairList();
+          renderDetail();
+        });
+      });
+    }
+
+    function renderDetail() {
+      const item = state.results.find((r) => r.pair === state.selectedPair) || state.results[0];
+      if (!item) return;
+      state.selectedPair = item.pair;
+      els.detailHeader.textContent = `${item.pair} · ${item.timeframe.toUpperCase()} (${item.provider.toUpperCase()} Real-Market Feed)`;
+      updateCountdown(item.timeframe);
+
+      const bt = item.backtest;
+      const btRate = bt.win_rate_pct !== null ? `${bt.win_rate_pct}%` : "N/A";
+      const sigTitle = item.signal === "CALL" ? "CALL (UP ▲)" : item.signal === "PUT" ? "PUT (DOWN ▼)" : "WAIT / NO TRADE";
+      const cons = item.indicator_consensus || { total_checked: 0, call_votes: 0, put_votes: 0, neutral_votes: 0 };
+      const tp = item.target_projection;
+      const tpCls = tp && tp.projected_candle.includes("GREEN") ? "CALL" : (tp && tp.projected_candle.includes("RED") ? "PUT" : "WAIT");
+      const tpHtml = tp ? `
+        <div class="target-card">
+          <div>
+            <div style="font-size:12px;color:var(--accent);font-weight:700;">Target Candle ${tp.target_hhmm} (${tp.window_label})</div>
+            <div style="font-size:12.5px;color:#cbd5e1;margin-top:3px;">${tp.note}</div>
+          </div>
+          <span class="badge ${tpCls}" style="font-size:13px;padding:6px 12px;">${tp.projected_candle}</span>
+        </div>
+      ` : "";
+
+      const votesRows = item.votes
+        .map(
+          (v) => `
+          <tr>
+            <td><strong>${v.name}</strong></td>
+            <td><span class="badge ${v.bias}">${v.bias}</span></td>
+            <td>${v.points > 0 ? "+" + v.points : v.points}</td>
+            <td class="muted">${v.detail}</td>
+          </tr>`
+        )
+        .join("");
+
+      els.detailWrap.innerHTML = `
+        <div class="hero-signal ${item.signal}">
+          <div>
+            <div class="hero-title">
+              <span class="badge ${item.signal}" style="font-size:15px;padding:6px 14px;">${sigTitle}</span>
+              <span>${item.confidence}% Confidence</span>
+              ${gradeBadgeHtml(item.signal_grade)}
+            </div>
+            <div class="hero-reason">${item.summary_reason}</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:12px;color:var(--muted);">Bull ${item.bull_score} vs Bear ${item.bear_score}</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;">Pattern: <strong>${item.candle_pattern}</strong></div>
+            ${item.htf_bias ? `<div style="font-size:12px;margin-top:4px;">HTF (${item.htf_timeframe}): <strong>${item.htf_bias}</strong></div>` : ""}
+          </div>
+        </div>
+
+        ${tpHtml}
+
+        <div class="consensus-bar">
+          <strong>Multi-Indicator Confirmation (${cons.total_checked} checks):</strong>
+          <span style="color:var(--call);">CALL: ${cons.call_votes}</span>
+          <span>·</span>
+          <span style="color:var(--put);">PUT: ${cons.put_votes}</span>
+          <span>·</span>
+          <span class="muted">NEUTRAL: ${cons.neutral_votes}</span>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi"><div class="k-label">Confirmed Close</div><div class="k-val">${item.entry_price}</div></div>
+          <div class="kpi"><div class="k-label">Live Price</div><div class="k-val">${item.live_price}</div></div>
+          <div class="kpi"><div class="k-label">Expiry</div><div class="k-val">${item.suggested_expiry}</div></div>
+          <div class="kpi"><div class="k-label">ADX (14)</div><div class="k-val">${item.metrics.adx_14}</div></div>
+          <div class="kpi"><div class="k-label">RSI (14) / MFI</div><div class="k-val">${item.metrics.rsi_14} / ${item.metrics.mfi_14 ?? "-"}</div></div>
+          <div class="kpi"><div class="k-label">Support / Resist</div><div class="k-val" style="font-size:12.5px;">${item.support_level} / ${item.resistance_level}</div></div>
+          <div class="kpi"><div class="k-label">Recent Backtest</div><div class="k-val">${btRate}</div></div>
+        </div>
+
+        <div class="chart-box">
+          <div class="chart-legend">
+            <div class="legend-items">
+              <label class="overlay-toggle"><input type="checkbox" id="ovEma" ${state.overlays.ema ? "checked" : ""}><span class="dot-i" style="background:#38bdf8;"></span>EMA 9/21/50</label>
+              <label class="overlay-toggle"><input type="checkbox" id="ovEma200" ${state.overlays.ema200 ? "checked" : ""}><span class="dot-i" style="background:#e879f9;"></span>EMA 200</label>
+              <label class="overlay-toggle"><input type="checkbox" id="ovSt" ${state.overlays.st ? "checked" : ""}><span class="dot-i" style="background:#22c55e;"></span>SuperTrend</label>
+              <label class="overlay-toggle"><input type="checkbox" id="ovBb" ${state.overlays.bb ? "checked" : ""}><span class="dot-i" style="background:#64748b;"></span>Bollinger</label>
+            </div>
+            <div id="chartHoverInfo">Confirmed candle: ${fmtTime(item.candle_time_utc)}</div>
+          </div>
+          <canvas id="priceChart"></canvas>
+        </div>
+
+        <div>
+          <div style="font-size:13px;font-weight:600;margin-bottom:8px;">Indicator Family Confluence Votes</div>
+          <table class="votes-table">
+            <thead>
+              <tr><th>Indicator Suite</th><th>Vote</th><th>Score</th><th>Reason</th></tr>
+            </thead>
+            <tbody>${votesRows}</tbody>
+          </table>
+        </div>
+
+        <div style="font-size:12px;color:var(--muted);background:var(--surface-2);padding:10px 12px;border-radius:8px;border:1px solid var(--border);">
+          <strong>Recent Historical Backtest (${bt.tested_bars} candles, ${bt.expiry_candles}-candle expiry):</strong>
+          ${bt.signals_found} signals found · ${bt.wins} Wins, ${bt.losses} Losses, ${bt.ties} Ties (${btRate}).
+          Past accuracy does not guarantee future live outcomes.
+        </div>
+      `;
+
+      document.getElementById("ovEma").onchange = (e) => { state.overlays.ema = e.target.checked; drawChart(item.recent_candles, item.decimals, item.live_price, item.support_level, item.resistance_level); };
+      document.getElementById("ovEma200").onchange = (e) => { state.overlays.ema200 = e.target.checked; drawChart(item.recent_candles, item.decimals, item.live_price, item.support_level, item.resistance_level); };
+      document.getElementById("ovSt").onchange = (e) => { state.overlays.st = e.target.checked; drawChart(item.recent_candles, item.decimals, item.live_price, item.support_level, item.resistance_level); };
+      document.getElementById("ovBb").onchange = (e) => { state.overlays.bb = e.target.checked; drawChart(item.recent_candles, item.decimals, item.live_price, item.support_level, item.resistance_level); };
+
+      drawChart(item.recent_candles, item.decimals, item.live_price, item.support_level, item.resistance_level);
+    }
+
+    function drawChart(candles, decimals, livePrice, supportLvl = null, resistLvl = null) {
+      const canvas = document.getElementById("priceChart");
+      const hoverEl = document.getElementById("chartHoverInfo");
+      if (!canvas || !candles || !candles.length) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.max(300, Math.floor(rect.width * dpr));
+      canvas.height = Math.floor(370 * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+
+      const W = rect.width;
+      const H = 370;
+      const padL = 10, padR = 72, padT = 12, padB = 114;
+      const chartW = W - padL - padR;
+      const priceH = H - padT - padB;
+      const rsiTop = H - 100, rsiH = 42;
+      const macdTop = H - 50, macdH = 40;
+
+      let minP = Infinity, maxP = -Infinity;
+      candles.forEach((c) => {
+        minP = Math.min(minP, c.low);
+        maxP = Math.max(maxP, c.high);
+        if (state.overlays.bb && c.bb_lower !== null) minP = Math.min(minP, c.bb_lower);
+        if (state.overlays.bb && c.bb_upper !== null) maxP = Math.max(maxP, c.bb_upper);
+        if (state.overlays.ema) { minP = Math.min(minP, c.ema_50); maxP = Math.max(maxP, c.ema_50); }
+        if (state.overlays.st) { minP = Math.min(minP, c.supertrend); maxP = Math.max(maxP, c.supertrend); }
+      });
+      const rangeP = Math.max(maxP - minP, 1e-8);
+      minP -= rangeP * 0.06;
+      maxP += rangeP * 0.06;
+      const spanP = maxP - minP;
+
+      let maxMacd = 1e-8;
+      candles.forEach((c) => { maxMacd = Math.max(maxMacd, Math.abs(c.macd_hist || 0)); });
+
+      const yPrice = (v) => padT + ((maxP - v) / spanP) * priceH;
+      const yRsi = (v) => rsiTop + ((100 - v) / 100) * rsiH;
+      const yMacd = (v) => macdTop + macdH / 2 - (v / maxMacd) * (macdH / 2 - 3);
+      const stepX = chartW / candles.length;
+
+      function paint(hoverIdx = -1) {
+        ctx.clearRect(0, 0, W, H);
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
+        ctx.fillStyle = "#8ea0bd";
+        ctx.font = "11px sans-serif";
+        for (let i = 0; i <= 4; i++) {
+          const val = minP + (spanP * i) / 4;
+          const y = yPrice(val);
+          ctx.beginPath();
+          ctx.moveTo(padL, y);
+          ctx.lineTo(W - padR, y);
+          ctx.stroke();
+          ctx.fillText(val.toFixed(decimals), W - padR + 6, y + 4);
+        }
+
+        const drawLine = (key, color, dash = []) => {
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.3;
+          ctx.setLineDash(dash);
+          ctx.beginPath();
+          let started = false;
+          candles.forEach((c, idx) => {
+            const val = c[key];
+            if (val === null || val === undefined) return;
+            const x = padL + idx * stepX + stepX / 2;
+            const y = yPrice(val);
+            if (!started) { ctx.moveTo(x, y); started = true; }
+            else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+          ctx.restore();
+        };
+
+        if (state.overlays.bb) {
+          drawLine("bb_upper", "rgba(148, 163, 184, 0.45)", [4, 4]);
+          drawLine("bb_lower", "rgba(148, 163, 184, 0.45)", [4, 4]);
+        }
+
+        const bodyW = Math.max(2, Math.min(8, stepX * 0.65));
+        candles.forEach((c, idx) => {
+          const x = padL + idx * stepX + stepX / 2;
+          const bull = c.close >= c.open;
+          const color = bull ? "#10b981" : "#ef4444";
+          ctx.strokeStyle = color;
+          ctx.fillStyle = color;
+
+          ctx.beginPath();
+          ctx.moveTo(x, yPrice(c.high));
+          ctx.lineTo(x, yPrice(c.low));
+          ctx.stroke();
+
+          const topY = yPrice(Math.max(c.open, c.close));
+          const botY = yPrice(Math.min(c.open, c.close));
+          ctx.fillRect(x - bodyW / 2, topY, bodyW, Math.max(1.5, botY - topY));
+        });
+
+        if (state.overlays.ema) {
+          drawLine("ema_9", "#38bdf8");
+          drawLine("ema_21", "#f59e0b");
+          drawLine("ema_50", "#a855f7");
+        }
+        if (state.overlays.ema200) {
+          drawLine("ema_200", "#e879f9", [2, 2]);
+        }
+        if (state.overlays.st) {
+          for (let i = 1; i < candles.length; i++) {
+            const p0 = candles[i - 1], p1 = candles[i];
+            ctx.strokeStyle = p1.supertrend_dir === 1 ? "#22c55e" : "#f43f5e";
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(padL + (i - 1) * stepX + stepX / 2, yPrice(p0.supertrend));
+            ctx.lineTo(padL + i * stepX + stepX / 2, yPrice(p1.supertrend));
+            ctx.stroke();
+          }
+        }
+
+        // 20-bar Support & Resistance levels
+        const drawSrLine = (lvl, color, tag) => {
+          if (lvl === null || lvl === undefined || lvl < minP || lvl > maxP) return;
+          const sy = yPrice(lvl);
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.setLineDash([2, 4]);
+          ctx.beginPath();
+          ctx.moveTo(padL, sy);
+          ctx.lineTo(W - padR, sy);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = color;
+          ctx.font = "10px sans-serif";
+          ctx.fillText(tag, padL + 4, sy - 3);
+        };
+        drawSrLine(supportLvl, "rgba(16, 185, 129, 0.55)", "S20");
+        drawSrLine(resistLvl, "rgba(239, 68, 68, 0.55)", "R20");
+
+        // Live price horizontal dashed line & pill
+        if (livePrice >= minP && livePrice <= maxP) {
+          const ly = yPrice(livePrice);
+          ctx.save();
+          ctx.strokeStyle = "#38bdf8";
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(padL, ly);
+          ctx.lineTo(W - padR, ly);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = "#0ea5e9";
+          ctx.fillRect(W - padR + 2, ly - 8, padR - 4, 16);
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold 10.5px sans-serif";
+          ctx.fillText(livePrice.toFixed(decimals), W - padR + 5, ly + 4);
+        }
+
+        // RSI subplot
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
+        ctx.strokeRect(padL, rsiTop, chartW, rsiH);
+        [30, 70].forEach((lvl) => {
+          const y = yRsi(lvl);
+          ctx.beginPath();
+          ctx.setLineDash([3, 3]);
+          ctx.moveTo(padL, y);
+          ctx.lineTo(padL + chartW, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        });
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        candles.forEach((c, idx) => {
+          const x = padL + idx * stepX + stepX / 2;
+          const y = yRsi(c.rsi_14);
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.fillStyle = "#8ea0bd";
+        ctx.font = "11px sans-serif";
+        ctx.fillText("RSI 14", W - padR + 6, rsiTop + rsiH / 2 + 4);
+
+        // MACD Histogram subplot
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
+        ctx.strokeRect(padL, macdTop, chartW, macdH);
+        const zeroY = yMacd(0);
+        candles.forEach((c, idx) => {
+          const x = padL + idx * stepX + stepX / 2;
+          const val = c.macd_hist || 0;
+          const y = yMacd(val);
+          ctx.fillStyle = val >= 0 ? "rgba(16, 185, 129, 0.7)" : "rgba(239, 68, 68, 0.7)";
+          ctx.fillRect(x - bodyW / 2, Math.min(y, zeroY), bodyW, Math.max(1, Math.abs(zeroY - y)));
+        });
+        ctx.fillStyle = "#8ea0bd";
+        ctx.fillText("MACD", W - padR + 6, macdTop + macdH / 2 + 4);
+
+        if (hoverIdx >= 0 && hoverIdx < candles.length) {
+          const x = padL + hoverIdx * stepX + stepX / 2;
+          ctx.strokeStyle = "rgba(255,255,255,0.28)";
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x, padT);
+          ctx.lineTo(x, H - 10);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      paint();
+      canvas.onmousemove = (ev) => {
+        const r = canvas.getBoundingClientRect();
+        const idx = Math.floor((ev.clientX - r.left - padL) / stepX);
+        if (idx >= 0 && idx < candles.length) {
+          const c = candles[idx];
+          hoverEl.textContent = `${fmtTime(c.time)} · O:${c.open} H:${c.high} L:${c.low} C:${c.close} · RSI:${c.rsi_14}`;
+          paint(idx);
+        }
+      };
+      canvas.onmouseleave = () => paint(-1);
+    }
+
+    async function runScan(pairTarget) {
+      if (state.isScanning) return;
+      state.isScanning = true;
+      els.scanSelectedBtn.disabled = true;
+      els.scanAllBtn.disabled = true;
+      els.errorBanner.style.display = "none";
+      const isAll = pairTarget === "ALL";
+      els.scanStatus.textContent = isAll
+        ? `Scanning ALL official pairs (${els.timeframe.value})...`
+        : `Scanning ${pairTarget} (${els.timeframe.value})...`;
+      els.statusDot.style.background = "#38bdf8";
+
+      const params = new URLSearchParams({
+        pair: pairTarget,
+        timeframe: els.timeframe.value,
+        mode: els.mode.value,
+        expiry: els.expiry.value,
+        htf_sync: els.htfSync.value,
+        target_time: getTargetHHMM(),
+        tz_offset: String(new Date().getTimezoneOffset()),
+        fresh: "1",
+      });
+
+      try {
+        const res = await fetch(`/api/scan?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Scan failed");
+
+        // Strictly show only the selected pair when user scans selected pair!
+        state.results = data.results;
+        if (!isAll && data.results.length) {
+          state.selectedPair = data.results[0].pair;
+        }
+
+        if (data.errors && data.errors.length) {
+          els.errorBanner.style.display = "block";
+          els.errorBanner.textContent = "Fetch warning: " + data.errors.map((e) => `${e.pair} (${e.error})`).join(", ");
+        }
+
+        const actionable = state.results.filter((r) => r.signal === "CALL" || r.signal === "PUT");
+        if (actionable.length) {
+          playChime();
+          els.statusDot.style.background = "#10b981";
+        } else {
+          els.statusDot.style.background = "#f59e0b";
+        }
+
+        const scopeTxt = isAll ? "all pairs" : `${pairTarget} only`;
+        els.scanStatus.textContent = `Last scan (${scopeTxt}, ${els.timeframe.value}): ${fmtTime(data.scanned_at_utc)} · ${actionable.length} signal(s)`;
+        renderPairList();
+        renderDetail();
+      } catch (err) {
+        els.errorBanner.style.display = "block";
+        els.errorBanner.textContent = `Error: ${err.message}`;
+        els.scanStatus.textContent = "Scan error occurred";
+        els.statusDot.style.background = "#ef4444";
+      } finally {
+        state.isScanning = false;
+        els.scanSelectedBtn.disabled = false;
+        els.scanAllBtn.disabled = false;
+      }
+    }
+
+    els.pairSelect.addEventListener("change", () => {
+      state.selectedPair = els.pairSelect.value;
+      els.scanStatus.textContent = `${state.selectedPair} selected (${els.timeframe.value}) — signal ke liye "Scan Selected Pair" dabayein`;
+    });
+
+    [els.timeframe, els.mode, els.expiry, els.htfSync, els.targetHour, els.targetMinute].forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const hhmm = getTargetHHMM();
+        els.scanStatus.textContent = `Settings updated (${els.pairSelect.value} · ${els.timeframe.value} · Target ${hhmm}) — signal ke liye "Scan Selected Pair" dabayein`;
+      });
+    });
+
+    els.plusMinBtn.addEventListener("click", () => {
+      let h = parseInt(els.targetHour.value || "0", 10) || 0;
+      let m = (parseInt(els.targetMinute.value || "0", 10) || 0) + 1;
+      if (m >= 60) { m = 0; h = (h + 1) % 24; }
+      els.targetHour.value = String(h).padStart(2, "0");
+      els.targetMinute.value = String(m).padStart(2, "0");
+      els.scanStatus.textContent = `Target set to ${els.targetHour.value}:${els.targetMinute.value} — "Scan Selected Pair" dabayein`;
+    });
+
+    els.nowMinBtn.addEventListener("click", () => {
+      setNowPlusOne();
+      els.scanStatus.textContent = `Target set to ${els.targetHour.value}:${els.targetMinute.value} — "Scan Selected Pair" dabayein`;
+    });
+
+    els.scanSelectedBtn.addEventListener("click", () => runScan(els.pairSelect.value));
+    els.scanAllBtn.addEventListener("click", () => runScan("ALL"));
+
+    els.soundToggle.addEventListener("click", () => {
+      state.soundOn = !state.soundOn;
+      els.soundToggle.textContent = `Sound: ${state.soundOn ? "On" : "Off"}`;
+    });
+
+    els.autoScan.addEventListener("change", () => {
+      if (state.autoTimer) clearInterval(state.autoTimer);
+      const sec = parseInt(els.autoScan.value, 10);
+      if (sec > 0) {
+        state.autoTimer = setInterval(() => runScan(els.pairSelect.value), sec * 1000);
+      }
+    });
+
+    els.filterTabs.querySelectorAll(".tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        els.filterTabs.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+        btn.classList.add("active");
+        state.filter = btn.getAttribute("data-filter");
+        renderPairList();
+      });
+    });
+
+    // Initialize target time to current local time + 1m and scan selected pair
+    setNowPlusOne();
+    runScan(els.pairSelect.value);
+  </script>
+</body>
+</html>

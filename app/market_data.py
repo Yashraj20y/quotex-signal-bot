@@ -1,0 +1,264 @@
+"""Sanctioned public market data fetchers for Forex, Commodities, and Crypto."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+import time
+from typing import Dict, Optional, Tuple
+
+import pandas as pd
+import requests
+
+from app.config import PAIRS, TIMEFRAMES, PairConfig, TimeframeConfig
+
+
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines"
+BYBIT_KLINES_URL = "https://api.bybit.com/v5/market/kline"
+DEFAULT_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
+
+class MarketDataError(RuntimeError):
+    """Raised when public OHLCV data cannot be retrieved or parsed."""
+
+
+@dataclass
+class MarketSeries:
+    """Container holding validated OHLCV candles and freshness metadata."""
+
+    pair: PairConfig
+    timeframe: TimeframeConfig
+    df: pd.DataFrame
+    fetched_at_utc: datetime
+    latest_candle_utc: datetime
+    is_stale: bool
+    stale_reason: Optional[str] = None
+
+
+# Simple short-lived cache to avoid hammering public APIs on repeated clicks.
+_CACHE: Dict[Tuple[str, str], Tuple[float, MarketSeries]] = {}
+_CACHE_TTL_SECONDS = 15.0
+
+
+def _evaluate_staleness(
+    latest_candle_utc: datetime,
+    now_utc: datetime,
+    timeframe: TimeframeConfig,
+    pair: PairConfig,
+) -> Tuple[bool, Optional[str]]:
+    """Determine whether the newest bar is too old for live scanning."""
+    age_seconds = max(0.0, (now_utc - latest_candle_utc).total_seconds())
+    # Allow up to 4x timeframe + 180s buffer for public feed lag.
+    max_allowed = max(300.0, timeframe.seconds * 4 + 180.0)
+    if age_seconds > max_allowed:
+        mins = int(age_seconds // 60)
+        hint = (
+            "Forex markets may be closed (weekend or holiday)."
+            if pair.provider == "yahoo" and pair.category == "Forex"
+            else "Public market feed appears delayed."
+        )
+        return True, f"Latest candle is {mins}m old. {hint}"
+    return False, None
+
+
+def fetch_yahoo_ohlcv(
+    pair: PairConfig,
+    timeframe: TimeframeConfig,
+    session: Optional[requests.Session] = None,
+    timeout: float = 10.0,
+) -> pd.DataFrame:
+    """Fetch OHLCV candles from Yahoo Finance public chart API."""
+    client = session or requests
+    params = {
+        "interval": timeframe.yahoo_interval,
+        "range": timeframe.yahoo_range,
+        "includePrePost": "false",
+    }
+    resp = client.get(
+        YAHOO_CHART_URL.format(symbol=pair.symbol),
+        params=params,
+        headers=DEFAULT_HEADERS,
+        timeout=timeout,
+    )
+    if resp.status_code != 200:
+        raise MarketDataError(f"Yahoo Finance returned HTTP {resp.status_code} for {pair.pair}")
+
+    payload = resp.json()
+    chart = payload.get("chart", {})
+    if chart.get("error"):
+        raise MarketDataError(f"Yahoo error for {pair.pair}: {chart['error']}")
+
+    results = chart.get("result") or []
+    if not results:
+        raise MarketDataError(f"No chart data returned for {pair.pair}")
+
+    result = results[0]
+    timestamps = result.get("timestamp") or []
+    quotes = (result.get("indicators") or {}).get("quote") or []
+    if not timestamps or not quotes:
+        raise MarketDataError(f"Empty OHLCV payload for {pair.pair}")
+
+    quote = quotes[0]
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(timestamps, unit="s", utc=True),
+            "open": quote.get("open"),
+            "high": quote.get("high"),
+            "low": quote.get("low"),
+            "close": quote.get("close"),
+            "volume": quote.get("volume"),
+        }
+    )
+    df = df.dropna(subset=["open", "high", "low", "close"]).reset_index(drop=True)
+    for col in ("open", "high", "low", "close"):
+        df[col] = df[col].astype(float)
+    df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0.0).astype(float)
+    return df
+
+
+def fetch_binance_ohlcv(
+    pair: PairConfig,
+    timeframe: TimeframeConfig,
+    session: Optional[requests.Session] = None,
+    timeout: float = 10.0,
+) -> pd.DataFrame:
+    """Fetch OHLCV candles from Binance public spot klines API."""
+    client = session or requests
+    params = {
+        "symbol": pair.symbol,
+        "interval": timeframe.binance_interval,
+        "limit": timeframe.binance_limit,
+    }
+    resp = client.get(BINANCE_KLINES_URL, params=params, timeout=timeout)
+    if resp.status_code != 200:
+        raise MarketDataError(f"Binance returned HTTP {resp.status_code} for {pair.pair}")
+
+    rows = resp.json()
+    if not isinstance(rows, list) or not rows:
+        raise MarketDataError(f"Empty klines returned for {pair.pair}")
+
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime([int(r[0]) for r in rows], unit="ms", utc=True),
+            "open": [float(r[1]) for r in rows],
+            "high": [float(r[2]) for r in rows],
+            "low": [float(r[3]) for r in rows],
+            "close": [float(r[4]) for r in rows],
+            "volume": [float(r[5]) for r in rows],
+        }
+    )
+    return df.reset_index(drop=True)
+
+
+def fetch_bybit_ohlcv(
+    pair: PairConfig,
+    timeframe: TimeframeConfig,
+    session: Optional[requests.Session] = None,
+    timeout: float = 10.0,
+) -> pd.DataFrame:
+    """Fetch OHLCV candles from Bybit public spot klines API."""
+    client = session or requests
+    params = {
+        "category": "spot",
+        "symbol": pair.symbol,
+        "interval": timeframe.bybit_interval,
+        "limit": timeframe.bybit_limit,
+    }
+    resp = client.get(BYBIT_KLINES_URL, params=params, timeout=timeout)
+    if resp.status_code != 200:
+        raise MarketDataError(f"Bybit returned HTTP {resp.status_code} for {pair.pair}")
+
+    payload = resp.json()
+    if payload.get("retCode") != 0:
+        raise MarketDataError(f"Bybit error for {pair.pair}: {payload.get('retMsg')}")
+
+    rows = (payload.get("result") or {}).get("list") or []
+    if not isinstance(rows, list) or not rows:
+        raise MarketDataError(f"Empty klines returned for {pair.pair}")
+
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime([int(r[0]) for r in rows], unit="ms", utc=True),
+            "open": [float(r[1]) for r in rows],
+            "high": [float(r[2]) for r in rows],
+            "low": [float(r[3]) for r in rows],
+            "close": [float(r[4]) for r in rows],
+            "volume": [float(r[5]) for r in rows],
+        }
+    )
+    return df.reset_index(drop=True)
+
+
+def _fetch_from_provider(
+    pair: PairConfig,
+    timeframe: TimeframeConfig,
+    session: Optional[requests.Session] = None,
+) -> pd.DataFrame:
+    """Dispatch OHLCV fetch to the configured public provider."""
+    if pair.provider == "yahoo":
+        return fetch_yahoo_ohlcv(pair, timeframe, session=session)
+    if pair.provider == "binance":
+        return fetch_binance_ohlcv(pair, timeframe, session=session)
+    if pair.provider == "bybit":
+        return fetch_bybit_ohlcv(pair, timeframe, session=session)
+    raise MarketDataError(f"Unknown data provider: {pair.provider}")
+
+
+def fetch_market_series(
+    pair_name: str,
+    timeframe_code: str = "1m",
+    use_cache: bool = True,
+    session: Optional[requests.Session] = None,
+) -> MarketSeries:
+    """Fetch and validate OHLCV series for any configured pair and timeframe."""
+    if "OTC" in pair_name.upper():
+        raise MarketDataError(
+            f"Unofficial OTC pair '{pair_name}' is not supported; only official public market pairs are scanned."
+        )
+    if pair_name not in PAIRS:
+        raise MarketDataError(f"Unsupported pair: {pair_name}")
+    if timeframe_code not in TIMEFRAMES:
+        raise MarketDataError(f"Unsupported timeframe: {timeframe_code}")
+
+    pair = PAIRS[pair_name]
+    timeframe = TIMEFRAMES[timeframe_code]
+    cache_key = (pair_name, timeframe_code)
+
+    if use_cache and cache_key in _CACHE:
+        cached_at, cached_series = _CACHE[cache_key]
+        if (time.monotonic() - cached_at) <= _CACHE_TTL_SECONDS:
+            return cached_series
+
+    active_pair = pair
+    try:
+        df = _fetch_from_provider(active_pair, timeframe, session=session)
+    except MarketDataError:
+        if pair.fallback_provider and pair.fallback_symbol:
+            active_pair = replace(pair, provider=pair.fallback_provider, symbol=pair.fallback_symbol)
+            df = _fetch_from_provider(active_pair, timeframe, session=session)
+        else:
+            raise
+
+    if len(df) < 60:
+        raise MarketDataError(
+            f"Insufficient candle history for {active_pair.pair} ({len(df)} bars; need at least 60)."
+        )
+
+    df = df.sort_values("timestamp").drop_duplicates(subset=["timestamp"]).tail(350).reset_index(drop=True)
+    now_utc = datetime.now(timezone.utc)
+    latest_ts = df["timestamp"].iloc[-1].to_pydatetime()
+    is_stale, stale_reason = _evaluate_staleness(latest_ts, now_utc, timeframe, active_pair)
+
+    series = MarketSeries(
+        pair=active_pair,
+        timeframe=timeframe,
+        df=df,
+        fetched_at_utc=now_utc,
+        latest_candle_utc=latest_ts,
+        is_stale=is_stale,
+        stale_reason=stale_reason,
+    )
+    if use_cache:
+        _CACHE[cache_key] = (time.monotonic(), series)
+    return series
