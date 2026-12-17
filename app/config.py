@@ -9,12 +9,11 @@ class PairConfig:
     """Metadata mapping a display trading pair to its official public market data source."""
 
     pair: str
-    provider: str  # "yahoo", "binance", or "bybit"
+    provider: str  # "yahoo", "binance", "bybit", or "kraken"
     symbol: str
     category: str  # "Forex", "Commodity", "Crypto"
     decimals: int = 5
-    fallback_provider: Optional[str] = None
-    fallback_symbol: Optional[str] = None
+    fallbacks: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -31,6 +30,7 @@ class TimeframeConfig:
     binance_limit: int
     bybit_interval: str
     bybit_limit: int = 300
+    kraken_interval: int = 1
     higher_tf: Optional[str] = None
 
 
@@ -49,23 +49,50 @@ PAIRS: Dict[str, PairConfig] = {
         "XAUTUSDT",
         "Commodity",
         2,
-        fallback_provider="binance",
-        fallback_symbol="PAXGUSDT",
+        fallbacks=(("kraken", "PAXGUSD"), ("yahoo", "PAXG-USD"), ("binance", "PAXGUSDT")),
     ),
-    "BTC/USD": PairConfig("BTC/USD", "binance", "BTCUSDT", "Crypto", 2),
-    "ETH/USD": PairConfig("ETH/USD", "binance", "ETHUSDT", "Crypto", 2),
-    "SOL/USD": PairConfig("SOL/USD", "binance", "SOLUSDT", "Crypto", 2),
-    "XRP/USD": PairConfig("XRP/USD", "binance", "XRPUSDT", "Crypto", 4),
+    "BTC/USD": PairConfig(
+        "BTC/USD",
+        "binance",
+        "BTCUSDT",
+        "Crypto",
+        2,
+        fallbacks=(("kraken", "XBTUSD"), ("yahoo", "BTC-USD")),
+    ),
+    "ETH/USD": PairConfig(
+        "ETH/USD",
+        "binance",
+        "ETHUSDT",
+        "Crypto",
+        2,
+        fallbacks=(("kraken", "ETHUSD"), ("yahoo", "ETH-USD")),
+    ),
+    "SOL/USD": PairConfig(
+        "SOL/USD",
+        "binance",
+        "SOLUSDT",
+        "Crypto",
+        2,
+        fallbacks=(("kraken", "SOLUSD"), ("yahoo", "SOL-USD")),
+    ),
+    "XRP/USD": PairConfig(
+        "XRP/USD",
+        "binance",
+        "XRPUSDT",
+        "Crypto",
+        4,
+        fallbacks=(("kraken", "XRPUSD"), ("yahoo", "XRP-USD")),
+    ),
 }
 
 
 TIMEFRAMES: Dict[str, TimeframeConfig] = {
-    "1m": TimeframeConfig("1m", "1 Minute", "minute", 60, "1m", "2d", "1m", 300, "1", 300, "5m"),
-    "5m": TimeframeConfig("5m", "5 Minutes", "minute", 300, "5m", "5d", "5m", 300, "5", 300, "15m"),
-    "15m": TimeframeConfig("15m", "15 Minutes", "minute", 900, "15m", "5d", "15m", 300, "15", 300, "1h"),
-    "30m": TimeframeConfig("30m", "30 Minutes", "minute", 1800, "30m", "5d", "30m", 300, "30", 300, "4h"),
-    "1h": TimeframeConfig("1h", "1 Hour", "hour", 3600, "1h", "1mo", "1h", 300, "60", 300, "4h"),
-    "4h": TimeframeConfig("4h", "4 Hours", "hour", 14400, "4h", "3mo", "4h", 300, "240", 300, None),
+    "1m": TimeframeConfig("1m", "1 Minute", "minute", 60, "1m", "2d", "1m", 300, "1", 300, 1, "5m"),
+    "5m": TimeframeConfig("5m", "5 Minutes", "minute", 300, "5m", "5d", "5m", 300, "5", 300, 5, "15m"),
+    "15m": TimeframeConfig("15m", "15 Minutes", "minute", 900, "15m", "5d", "15m", 300, "15", 300, 15, "1h"),
+    "30m": TimeframeConfig("30m", "30 Minutes", "minute", 1800, "30m", "5d", "30m", 300, "30", 300, 30, "4h"),
+    "1h": TimeframeConfig("1h", "1 Hour", "hour", 3600, "1h", "1mo", "1h", 300, "60", 300, 60, "4h"),
+    "4h": TimeframeConfig("4h", "4 Hours", "hour", 14400, "4h", "3mo", "4h", 300, "240", 300, 240, None),
 }
 
 

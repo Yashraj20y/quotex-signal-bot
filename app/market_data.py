@@ -18,11 +18,16 @@ from app.config import PAIRS, TIMEFRAMES, PairConfig, TimeframeConfig
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines"
 BYBIT_KLINES_URL = "https://api.bybit.com/v5/market/kline"
+KRAKEN_OHLC_URL = "https://api.kraken.com/0/public/OHLC"
 DEFAULT_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 
 class MarketDataError(RuntimeError):
     """Raised when public OHLCV data cannot be retrieved or parsed."""
+
+
+class ProviderBlockedError(MarketDataError):
+    """Raised when a regional/legal HTTP 451/403 block occurs on an endpoint."""
 
 
 @dataclass
@@ -46,6 +51,8 @@ _SESSION.mount("http://", _ADAPTER)
 _CACHE_LOCK = threading.Lock()
 _CACHE: Dict[Tuple[str, str], Tuple[float, MarketSeries]] = {}
 _CACHE_TTL_SECONDS = 8.0
+_GEO_BLOCKED_UNTIL: Dict[str, float] = {}
+_GEO_BLOCK_SECONDS = 600.0
 
 
 def _evaluate_staleness(
@@ -138,6 +145,8 @@ def fetch_binance_ohlcv(
         "limit": timeframe.binance_limit,
     }
     resp = client.get(BINANCE_KLINES_URL, params=params, timeout=timeout)
+    if resp.status_code in (403, 451):
+        raise ProviderBlockedError(f"Binance returned HTTP {resp.status_code} for {pair.pair}")
     if resp.status_code != 200:
         raise MarketDataError(f"Binance returned HTTP {resp.status_code} for {pair.pair}")
 
@@ -173,6 +182,8 @@ def fetch_bybit_ohlcv(
         "limit": timeframe.bybit_limit,
     }
     resp = client.get(BYBIT_KLINES_URL, params=params, timeout=timeout)
+    if resp.status_code in (403, 451):
+        raise ProviderBlockedError(f"Bybit returned HTTP {resp.status_code} for {pair.pair}")
     if resp.status_code != 200:
         raise MarketDataError(f"Bybit returned HTTP {resp.status_code} for {pair.pair}")
 
@@ -197,18 +208,63 @@ def fetch_bybit_ohlcv(
     return df.reset_index(drop=True)
 
 
+def fetch_kraken_ohlcv(
+    pair: PairConfig,
+    timeframe: TimeframeConfig,
+    session: Optional[requests.Session] = None,
+    timeout: float = 6.0,
+) -> pd.DataFrame:
+    """Fetch OHLCV candles from Kraken public REST OHLC API."""
+    client = session or _SESSION
+    params = {
+        "pair": pair.symbol,
+        "interval": timeframe.kraken_interval,
+    }
+    resp = client.get(KRAKEN_OHLC_URL, params=params, timeout=timeout)
+    if resp.status_code in (403, 451):
+        raise ProviderBlockedError(f"Kraken returned HTTP {resp.status_code} for {pair.pair}")
+    if resp.status_code != 200:
+        raise MarketDataError(f"Kraken returned HTTP {resp.status_code} for {pair.pair}")
+
+    payload = resp.json()
+    if payload.get("error"):
+        raise MarketDataError(f"Kraken error for {pair.pair}: {payload['error']}")
+
+    result = payload.get("result") or {}
+    rows = next((v for k, v in result.items() if k != "last" and isinstance(v, list)), [])
+    if not rows:
+        raise MarketDataError(f"Empty Kraken OHLC returned for {pair.pair}")
+
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime([int(r[0]) for r in rows], unit="s", utc=True),
+            "open": [float(r[1]) for r in rows],
+            "high": [float(r[2]) for r in rows],
+            "low": [float(r[3]) for r in rows],
+            "close": [float(r[4]) for r in rows],
+            "volume": [float(r[6]) for r in rows],
+        }
+    )
+    return df.reset_index(drop=True)
+
+
 def _fetch_from_provider(
     pair: PairConfig,
     timeframe: TimeframeConfig,
     session: Optional[requests.Session] = None,
 ) -> pd.DataFrame:
     """Dispatch OHLCV fetch to the configured public provider."""
-    if pair.provider == "yahoo":
-        return fetch_yahoo_ohlcv(pair, timeframe, session=session)
-    if pair.provider == "binance":
-        return fetch_binance_ohlcv(pair, timeframe, session=session)
-    if pair.provider == "bybit":
-        return fetch_bybit_ohlcv(pair, timeframe, session=session)
+    try:
+        if pair.provider == "yahoo":
+            return fetch_yahoo_ohlcv(pair, timeframe, session=session)
+        if pair.provider == "binance":
+            return fetch_binance_ohlcv(pair, timeframe, session=session)
+        if pair.provider == "bybit":
+            return fetch_bybit_ohlcv(pair, timeframe, session=session)
+        if pair.provider == "kraken":
+            return fetch_kraken_ohlcv(pair, timeframe, session=session)
+    except requests.RequestException as exc:
+        raise MarketDataError(f"{pair.provider.title()} network error for {pair.pair}: {exc}") from exc
     raise MarketDataError(f"Unknown data provider: {pair.provider}")
 
 
@@ -238,15 +294,32 @@ def fetch_market_series(
             if cached and (time.monotonic() - cached[0]) <= _CACHE_TTL_SECONDS:
                 return cached[1]
 
+    candidates = [(pair.provider, pair.symbol)] + list(pair.fallbacks)
+    now_mono = time.monotonic()
+    last_error: Optional[Exception] = None
     active_pair = pair
-    try:
-        df = _fetch_from_provider(active_pair, timeframe, session=session)
-    except MarketDataError:
-        if pair.fallback_provider and pair.fallback_symbol:
-            active_pair = replace(pair, provider=pair.fallback_provider, symbol=pair.fallback_symbol)
-            df = _fetch_from_provider(active_pair, timeframe, session=session)
-        else:
-            raise
+    df: Optional[pd.DataFrame] = None
+
+    for prov, sym in candidates:
+        if session is None:
+            with _CACHE_LOCK:
+                if _GEO_BLOCKED_UNTIL.get(prov, 0.0) > now_mono:
+                    continue
+        candidate_pair = replace(pair, provider=prov, symbol=sym)
+        try:
+            df = _fetch_from_provider(candidate_pair, timeframe, session=session)
+            active_pair = candidate_pair
+            break
+        except ProviderBlockedError as exc:
+            last_error = exc
+            if session is None:
+                with _CACHE_LOCK:
+                    _GEO_BLOCKED_UNTIL[prov] = time.monotonic() + _GEO_BLOCK_SECONDS
+        except MarketDataError as exc:
+            last_error = exc
+
+    if df is None:
+        raise last_error or MarketDataError(f"All providers failed for {pair.pair}")
 
     if len(df) < 60:
         raise MarketDataError(
