@@ -850,10 +850,23 @@ def analyze_market_series(
     candle_time_utc = eval_row["timestamp"].to_pydatetime().isoformat()
     latest_time_utc = latest_row["timestamp"].to_pydatetime().isoformat()
 
+    recent_start = max(0, eval_idx - 29)
+    recent_slice = enriched.iloc[recent_start : eval_idx + 1]
+    flat_recent = int((recent_slice["high"] == recent_slice["low"]).sum())
+    is_wickless_feed = len(recent_slice) >= 20 and flat_recent >= int(0.75 * len(recent_slice))
+
     if series.is_stale:
         scored["signal"] = "WAIT"
         signal_grade = "WAIT"
         summary_reason = f"Stale feed (no live trade signal): {series.stale_reason}"
+    elif is_wickless_feed:
+        scored["signal"] = "WAIT"
+        scored["confidence"] = round(min(scored["confidence"], 50.0), 1)
+        signal_grade = "WAIT"
+        summary_reason = (
+            f"Wickless/flat {series.timeframe.code} feed ({flat_recent}/{len(recent_slice)} flat bars from "
+            f"{series.pair.provider}). Switch to 5m or use real-OHLC pairs (Gold/Crypto/JPY/CAD)."
+        )
     elif target_projection and target_projection["mode"] == "too_far":
         signal_grade = "WAIT"
         summary_reason = target_projection["note"]
