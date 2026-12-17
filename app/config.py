@@ -113,8 +113,8 @@ STRATEGY_MODES: Dict[str, Dict[str, float]] = {
         "min_bb_width_pct": 0.025,
     },
     "sniper": {
-        "min_confidence": 74.0,
-        "min_margin": 28.0,
-        "min_bb_width_pct": 0.025,
+        "min_confidence": 66.0,
+        "min_margin": 20.0,
+        "min_bb_width_pct": 0.020,
     },
 }

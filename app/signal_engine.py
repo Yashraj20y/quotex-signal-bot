@@ -824,22 +824,21 @@ def analyze_market_series(
         if mode == "sniper":
             cons = scored["indicator_consensus"]
             same_votes = cons["call_votes"] if scored["signal"] == "CALL" else cons["put_votes"]
-            opp_votes = cons["put_votes"] if scored["signal"] == "CALL" else cons["call_votes"]
             if htf_bias not in (None, "NEUTRAL", scored["signal"]):
                 scored["signal"] = "WAIT"
                 signal_grade = "WAIT"
                 edge_note = f"Sniper gate: conflicts with higher timeframe ({htf_tf} {htf_bias})."
-            elif decided < 5 or wr is None or wr < 55.0:
+            elif decided >= 5 and (wr is None or wr < 50.0):
                 scored["signal"] = "WAIT"
                 signal_grade = "WAIT"
-                edge_note = f"Sniper gate: requires >=55% backtest win rate (got {wr if wr is not None else 'N/A'}% over {decided} trades)."
-            elif same_votes < 14 or opp_votes > 6:
+                edge_note = f"Sniper gate: requires >=50% backtest win rate (got {wr if wr is not None else 'N/A'}% over {decided} trades)."
+            elif same_votes < 11:
                 scored["signal"] = "WAIT"
                 signal_grade = "WAIT"
-                edge_note = f"Sniper gate: needs stronger consensus ({same_votes} for vs {opp_votes} against)."
+                edge_note = f"Sniper gate: needs >=11 agreeing indicators (got {same_votes})."
             else:
-                signal_grade = "GRADE A+"
-                edge_note = f" Sniper A+ confirmed (HTF aligned, {wr}% win rate over {decided} trades)."
+                signal_grade = "GRADE A+" if (wr is not None and wr >= 55.0 and scored["confidence"] >= 72.0) else "GRADE A"
+                edge_note = f" Sniper {signal_grade} ({wr if wr is not None else 'N/A'}% win rate over {decided} trades)."
         elif decided >= 10 and wr is not None and wr < 45.0:
             scored["confidence"] = round(min(scored["confidence"], wr + 10.0), 1)
             if mode == "strict":
