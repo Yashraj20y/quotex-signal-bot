@@ -491,6 +491,36 @@ def _score_bar(
         bull = min(bull, 45.0)
         bear = min(bear, 45.0)
 
+    # 11b. Williams Fractal + Bollinger Band Merge (non-lookahead 5-bar fractal at idx-2)
+    if idx >= 4:
+        f_idx = idx - 2
+        h_arr = c["high"]
+        l_arr = c["low"]
+        up_frac = (
+            float(h_arr[f_idx]) > float(h_arr[f_idx - 1])
+            and float(h_arr[f_idx]) > float(h_arr[f_idx - 2])
+            and float(h_arr[f_idx]) > float(h_arr[f_idx + 1])
+            and float(h_arr[f_idx]) > float(h_arr[f_idx + 2])
+        )
+        dn_frac = (
+            float(l_arr[f_idx]) < float(l_arr[f_idx - 1])
+            and float(l_arr[f_idx]) < float(l_arr[f_idx - 2])
+            and float(l_arr[f_idx]) < float(l_arr[f_idx + 1])
+            and float(l_arr[f_idx]) < float(l_arr[f_idx + 2])
+        )
+        f_bb_u = float(c["bb_upper"][f_idx])
+        f_bb_l = float(c["bb_lower"][f_idx])
+        if dn_frac and pd.notna(f_bb_l) and float(l_arr[f_idx]) <= f_bb_l:
+            wt = 32.0 if mode_name == "bb_fractal" else 10.0
+            bull += wt
+            _tally("CALL")
+            votes.append(IndicatorVote("BB + Williams Fractal", "CALL", wt, "Lower BB + Bullish Fractal merge"))
+        elif up_frac and pd.notna(f_bb_u) and float(h_arr[f_idx]) >= f_bb_u:
+            wt = 32.0 if mode_name == "bb_fractal" else 10.0
+            bear += wt
+            _tally("PUT")
+            votes.append(IndicatorVote("BB + Williams Fractal", "PUT", wt, "Upper BB + Bearish Fractal merge"))
+
     # 12. Ichimoku (Tenkan/Kijun) + Double-Band (BB+KC) + Choppiness Regime Confirmation (30+ checks)
     tenkan = float(c["tenkan_9"][idx]) if "tenkan_9" in c else close
     kijun = float(c["kijun_26"][idx]) if "kijun_26" in c else close

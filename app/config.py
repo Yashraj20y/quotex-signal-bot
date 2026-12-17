@@ -117,4 +117,9 @@ STRATEGY_MODES: Dict[str, Dict[str, float]] = {
         "min_margin": 20.0,
         "min_bb_width_pct": 0.020,
     },
+    "bb_fractal": {
+        "min_confidence": 60.0,
+        "min_margin": 16.0,
+        "min_bb_width_pct": 0.015,
+    },
 }
