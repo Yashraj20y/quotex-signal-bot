@@ -779,7 +779,7 @@ def analyze_market_series(
                 bull_s = min(100.0, bull_s + 6.0)
                 scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "CALL", 6.0, htf_detail))
             else:
-                bear_s = max(0.0, bear_s - (14.0 if mode == "strict" else 8.0))
+                bear_s = max(0.0, bear_s - (16.0 if mode in ("strict", "sniper") else 8.0))
                 scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "CALL", -8.0, f"Conflicts with {htf_detail}"))
         else:
             scored["indicator_consensus"]["total_checked"] += 1
@@ -788,7 +788,7 @@ def analyze_market_series(
                 bear_s = min(100.0, bear_s + 6.0)
                 scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "PUT", 6.0, htf_detail))
             else:
-                bull_s = max(0.0, bull_s - (14.0 if mode == "strict" else 8.0))
+                bull_s = max(0.0, bull_s - (16.0 if mode in ("strict", "sniper") else 8.0))
                 scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "PUT", -8.0, f"Conflicts with {htf_detail}"))
 
         scored["bull_score"] = round(bull_s, 1)
@@ -821,7 +821,26 @@ def analyze_market_series(
     signal_grade = "WAIT"
     edge_note = ""
     if scored["signal"] != "WAIT":
-        if decided >= 10 and wr is not None and wr < 45.0:
+        if mode == "sniper":
+            cons = scored["indicator_consensus"]
+            same_votes = cons["call_votes"] if scored["signal"] == "CALL" else cons["put_votes"]
+            opp_votes = cons["put_votes"] if scored["signal"] == "CALL" else cons["call_votes"]
+            if htf_bias not in (None, "NEUTRAL", scored["signal"]):
+                scored["signal"] = "WAIT"
+                signal_grade = "WAIT"
+                edge_note = f"Sniper gate: conflicts with higher timeframe ({htf_tf} {htf_bias})."
+            elif decided < 5 or wr is None or wr < 55.0:
+                scored["signal"] = "WAIT"
+                signal_grade = "WAIT"
+                edge_note = f"Sniper gate: requires >=55% backtest win rate (got {wr if wr is not None else 'N/A'}% over {decided} trades)."
+            elif same_votes < 14 or opp_votes > 6:
+                scored["signal"] = "WAIT"
+                signal_grade = "WAIT"
+                edge_note = f"Sniper gate: needs stronger consensus ({same_votes} for vs {opp_votes} against)."
+            else:
+                signal_grade = "GRADE A+"
+                edge_note = f" Sniper A+ confirmed (HTF aligned, {wr}% win rate over {decided} trades)."
+        elif decided >= 10 and wr is not None and wr < 45.0:
             scored["confidence"] = round(min(scored["confidence"], wr + 10.0), 1)
             if mode == "strict":
                 scored["signal"] = "WAIT"
