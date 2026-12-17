@@ -182,14 +182,17 @@
       padding: 11px 15px;
       border-bottom: 1px solid rgba(38, 53, 82, 0.6);
       display: grid;
-      grid-template-columns: 1fr auto;
+      grid-template-columns: minmax(0, 1fr) auto;
       gap: 8px;
+      align-items: center;
+      overflow: hidden;
       cursor: pointer;
     }
+    .pair-row > div:first-child { min-width: 0; }
     .pair-row:hover { background: rgba(255, 255, 255, 0.03); }
     .pair-row.selected { background: rgba(56, 189, 248, 0.1); border-left: 3px solid var(--accent); }
 
-    .pair-name { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 7px; }
+    .pair-name { font-weight: 600; font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
     .cat-tag, .stale-tag, .htf-tag {
       font-size: 10px; padding: 1px 6px; border-radius: 4px;
       background: var(--surface-2); color: var(--muted);
@@ -312,10 +315,15 @@
       .notice { margin: 8px 12px 0; padding: 7px 10px; font-size: 11px; gap: 4px; }
       .notice .notice-extra { display: none; }
       .layout { padding: 10px 12px 24px; gap: 10px; }
-      .pair-list { max-height: 200px; }
+      .pair-list { max-height: 220px; }
+      .pair-row { padding: 9px 10px; gap: 6px; }
+      .pair-name { font-size: 13px; gap: 4px; }
+      .pair-meta { font-size: 11px; overflow-wrap: anywhere; }
+      .badge { min-width: 62px; padding: 4px 8px; font-size: 11px; flex-shrink: 0; }
       .hero-signal { grid-template-columns: 1fr; padding: 11px 12px; gap: 8px; }
       .hero-title { font-size: 17px; }
       canvas#priceChart { height: 280px; }
+      body { overflow-x: hidden; }
     }
   </style>
 </head>
@@ -364,8 +372,8 @@
       <label class="ctrl">
         Strategy Mode
         <select id="modeSelect">
-          <option value="balanced" selected>Balanced (Trend + Reversal)</option>
-          <option value="reversion">Reversion (BB Extreme · High Accuracy)</option>
+          <option value="reversion" selected>Reversion (BB Extreme · High Accuracy)</option>
+          <option value="balanced">Balanced (Trend + Reversal)</option>
           <option value="strict">Strict (70%+ Confluence)</option>
         </select>
       </label>

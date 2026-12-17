@@ -491,6 +491,16 @@ def _score_bar(
         bull = min(bull, 45.0)
         bear = min(bear, 45.0)
 
+    # 12. Anti-Falling-Knife / Breakout-Squeeze Guard: never fire counter-trend reversion into an active strong momentum candle.
+    open_px = float(c["open"][idx])
+    if atr > 0.0 and adx >= 24.0:
+        if mr_bull_bounce and minus_di > plus_di and close < open_px and (open_px - close) > 0.6 * atr:
+            bull = max(0.0, bull - 25.0)
+            votes.append(IndicatorVote("Falling Knife Guard", "NEUTRAL", -25.0, f"Strong bearish candle/trend (ADX {adx:.1f}) — avoiding premature CALL"))
+        elif mr_bear_bounce and plus_di > minus_di and close > open_px and (close - open_px) > 0.6 * atr:
+            bear = max(0.0, bear - 25.0)
+            votes.append(IndicatorVote("Breakout Squeeze Guard", "NEUTRAL", -25.0, f"Strong bullish candle/trend (ADX {adx:.1f}) — avoiding premature PUT"))
+
     bull = min(100.0, bull)
     bear = min(100.0, bear)
     is_choppy = bb_width_pct < mode_cfg["min_bb_width_pct"]
@@ -773,16 +783,21 @@ def analyze_market_series(
     if scored["signal"] != "WAIT":
         if decided >= 10 and wr is not None and wr < 45.0:
             scored["confidence"] = round(min(scored["confidence"], wr + 10.0), 1)
-            if mode == "strict":
+            if mode in ("strict", "balanced"):
                 scored["signal"] = "WAIT"
                 signal_grade = "WAIT"
-                edge_note = f"Blocked by Strict quality gate (recent win rate {wr}% < 45% on {series.timeframe.code}). Try Reversion mode or 5m/15m."
+                edge_note = f"Blocked by quality gate (recent win rate {wr}% < 45% on {series.timeframe.code}). Try Reversion mode or 5m/15m."
             else:
                 signal_grade = "LOW EDGE"
                 edge_note = f" Low recent win rate ({wr}% on {series.timeframe.code}) — try Reversion mode or higher TF."
-        elif wr is not None and decided >= 8 and wr >= 55.0 and scored["confidence"] >= 70.0 and (htf_bias in (None, "NEUTRAL", scored["signal"])):
+        elif (
+            wr is not None
+            and ((decided >= 8 and wr >= 55.0) or (decided >= 5 and wr >= 60.0))
+            and scored["confidence"] >= 70.0
+            and (htf_bias in (None, "NEUTRAL", scored["signal"]))
+        ):
             signal_grade = "GRADE A+"
-        elif (wr is not None and decided >= 8 and wr >= 51.0) or scored["confidence"] >= 72.0:
+        elif (wr is not None and decided >= 5 and wr >= 51.0) or scored["confidence"] >= 72.0:
             signal_grade = "GRADE A"
         else:
             signal_grade = "GRADE B"
