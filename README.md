@@ -60,8 +60,8 @@ Copy-Item .env.example .env
 ## Android Termux Setup
 
 ```bash
-git clone https://github.com/Yashraj20y/bot.git
-cd bot
+git clone https://github.com/Yashraj20y/quotex-signal-bot.git
+cd quotex-signal-bot
 echo "DASHBOARD_PASSWORD=yash10" > .env
 bash termux_setup.sh
 ```
