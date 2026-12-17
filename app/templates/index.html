@@ -281,15 +281,57 @@
       background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35);
       color: #fecaca; font-size: 12.5px; display: none;
     }
+    .mobile-actions { display: none; gap: 6px; align-items: center; }
+
+    @media (max-width: 850px) {
+      header {
+        position: static;
+        padding: 10px 12px;
+        gap: 8px;
+      }
+      .brand { width: 100%; justify-content: space-between; gap: 8px; }
+      .brand-left { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; overflow: hidden; }
+      .brand-left > div { min-width: 0; flex: 1; }
+      .brand h1 { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .brand .sub { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .mobile-actions { display: flex; flex-shrink: 0; gap: 5px; }
+      .mobile-actions button { width: auto; white-space: nowrap; padding: 6px 10px; font-size: 12px; }
+      .controls {
+        display: none;
+        width: 100%;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+      }
+      header.controls-open .controls { display: grid; }
+      .controls .full-row { grid-column: 1 / -1; }
+      label.ctrl { font-size: 10.5px; }
+      .controls select, .controls input, .controls button { padding: 6px 8px; font-size: 12px; width: 100%; }
+      .controls input[type="number"] { width: 44px; padding: 6px 4px; }
+      .controls .mini-btn { width: auto; padding: 6px 7px; font-size: 11px; }
+      .tab { width: auto; padding: 3px 8px; font-size: 10.5px; }
+      .notice { margin: 8px 12px 0; padding: 7px 10px; font-size: 11px; gap: 4px; }
+      .notice .notice-extra { display: none; }
+      .layout { padding: 10px 12px 24px; gap: 10px; }
+      .pair-list { max-height: 200px; }
+      .hero-signal { grid-template-columns: 1fr; padding: 11px 12px; gap: 8px; }
+      .hero-title { font-size: 17px; }
+      canvas#priceChart { height: 280px; }
+    }
   </style>
 </head>
 <body>
-  <header>
+  <header id="topHeader">
     <div class="brand">
-      <span class="logo-dot" id="statusDot"></span>
-      <div>
-        <h1>Quotex Real-Market Signal Scanner</h1>
-        <div class="sub" id="scanStatus">Pair aur Minute/Hour select karke "Scan Selected Pair" dabayein</div>
+      <div class="brand-left">
+        <span class="logo-dot" id="statusDot"></span>
+        <div>
+          <h1>Quotex Real-Market Signal Scanner</h1>
+          <div class="sub" id="scanStatus">Pair aur Minute/Hour select karke "Scan" dabayein</div>
+        </div>
+      </div>
+      <div class="mobile-actions">
+        <button type="button" id="mobileScanBtn" class="primary" style="padding:6px 11px;font-size:12px;">Scan</button>
+        <button type="button" id="toggleControlsBtn" class="secondary" style="padding:6px 10px;font-size:12px;">Filters ▾</button>
       </div>
     </div>
 
@@ -337,7 +379,7 @@
         </select>
       </label>
 
-      <label class="ctrl">
+      <label class="ctrl full-row">
         Target Time (HH : MM)
         <div class="hhmm-box">
           <input type="number" id="targetHour" min="0" max="23" value="11" title="Hour (00-23)" />
@@ -366,7 +408,7 @@
       </label>
 
       <button id="soundToggle" title="Toggle alert chime">Sound: On</button>
-      <button id="scanSelectedBtn" class="primary">Scan Selected Pair</button>
+      <button id="scanSelectedBtn" class="primary full-row">Scan Selected Pair</button>
       <button id="scanAllBtn" class="secondary">Scan All Pairs</button>
       {% if auth_enabled %}
       <form method="post" action="/logout" style="margin:0;">
@@ -378,9 +420,9 @@
 
   <div class="notice">
     <div>
-      <strong>Real-Market Read-Only Scanner:</strong> Uses official Yahoo Finance (Forex), Bybit/Binance (Spot Gold XAU/USD &amp; Crypto) feeds. Does <strong>not</strong> auto-trade or connect to Quotex private/OTC feeds.
+      <strong>Real-Market Read-Only Scanner:</strong> Yahoo Finance (Forex), Bybit/Binance (Spot Gold XAU/USD &amp; Crypto). Non-OTC only.
     </div>
-    <div>
+    <div class="notice-extra">
       <strong>Chart &amp; Signal Scope:</strong> Quotex ke internal/OTC charts yahan embed nahi kiye ja sakte; yeh live real-market candlestick chart hai. Signal sirf jab aap <strong>Scan</strong> dabayein tabhi update hota hai.
     </div>
   </div>
@@ -441,6 +483,9 @@
       autoScan: document.getElementById("autoScanSelect"),
       scanSelectedBtn: document.getElementById("scanSelectedBtn"),
       scanAllBtn: document.getElementById("scanAllBtn"),
+      mobileScanBtn: document.getElementById("mobileScanBtn"),
+      toggleControlsBtn: document.getElementById("toggleControlsBtn"),
+      topHeader: document.getElementById("topHeader"),
       soundToggle: document.getElementById("soundToggle"),
       scanStatus: document.getElementById("scanStatus"),
       statusDot: document.getElementById("statusDot"),
@@ -911,6 +956,9 @@
       state.isScanning = true;
       els.scanSelectedBtn.disabled = true;
       els.scanAllBtn.disabled = true;
+      els.mobileScanBtn.disabled = true;
+      els.topHeader.classList.remove("controls-open");
+      els.toggleControlsBtn.textContent = "Filters ▾";
       els.errorBanner.style.display = "none";
       const isAll = pairTarget === "ALL";
       els.scanStatus.textContent = isAll
@@ -970,6 +1018,7 @@
         state.isScanning = false;
         els.scanSelectedBtn.disabled = false;
         els.scanAllBtn.disabled = false;
+        els.mobileScanBtn.disabled = false;
       }
     }
 
@@ -1001,6 +1050,11 @@
 
     els.scanSelectedBtn.addEventListener("click", () => runScan(els.pairSelect.value));
     els.scanAllBtn.addEventListener("click", () => runScan("ALL"));
+    els.mobileScanBtn.addEventListener("click", () => runScan(els.pairSelect.value));
+    els.toggleControlsBtn.addEventListener("click", () => {
+      const open = els.topHeader.classList.toggle("controls-open");
+      els.toggleControlsBtn.textContent = open ? "Hide ▴" : "Filters ▾";
+    });
 
     els.soundToggle.addEventListener("click", () => {
       state.soundOn = !state.soundOn;
