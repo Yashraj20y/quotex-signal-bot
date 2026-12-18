@@ -683,6 +683,61 @@ def _score_bar(
     else:
         votes.append(IndicatorVote("100+ Multi-Period Sweep", "NEUTRAL", 0.0, f"Sweep split ({sweep_bull} bull / {sweep_bear} bear)"))
 
+    # 14. Smart Money Concepts (SMC): Non-lookahead Swing Structure (BOS) & Fair Value Gap (FVG)
+    if idx >= 12:
+        h_arr = c["high"]
+        l_arr = c["low"]
+        # Confirmed non-lookahead 3-bar pivot highs/lows in recent window
+        swing_hi_vals = []
+        swing_lo_vals = []
+        for k in range(max(3, idx - 25), idx - 2):
+            if (
+                float(h_arr[k]) > float(h_arr[k - 1])
+                and float(h_arr[k]) > float(h_arr[k - 2])
+                and float(h_arr[k]) > float(h_arr[k + 1])
+                and float(h_arr[k]) > float(h_arr[k + 2])
+            ):
+                swing_hi_vals.append(float(h_arr[k]))
+            if (
+                float(l_arr[k]) < float(l_arr[k - 1])
+                and float(l_arr[k]) < float(l_arr[k - 2])
+                and float(l_arr[k]) < float(l_arr[k + 1])
+                and float(l_arr[k]) < float(l_arr[k + 2])
+            ):
+                swing_lo_vals.append(float(l_arr[k]))
+
+        smc_bull = False
+        smc_bear = False
+        if len(swing_hi_vals) >= 2 and len(swing_lo_vals) >= 2:
+            if swing_hi_vals[-1] > swing_hi_vals[-2] and swing_lo_vals[-1] > swing_lo_vals[-2]:
+                smc_bull = True
+            elif swing_hi_vals[-1] < swing_hi_vals[-2] and swing_lo_vals[-1] < swing_lo_vals[-2]:
+                smc_bear = True
+
+        # Fair Value Gap (3-bar imbalance)
+        fvg_bull = float(l_arr[idx]) > float(h_arr[idx - 2])
+        fvg_bear = float(h_arr[idx]) < float(l_arr[idx - 2])
+
+        if smc_bull and (fvg_bull or close > swing_hi_vals[-1]):
+            bull += 8.0
+            _tally("CALL")
+            votes.append(IndicatorVote("SMC (BOS + FVG)", "CALL", 8.0, "Bullish Break of Structure (HH/HL) + FVG"))
+        elif smc_bear and (fvg_bear or close < swing_lo_vals[-1]):
+            bear += 8.0
+            _tally("PUT")
+            votes.append(IndicatorVote("SMC (BOS + FVG)", "PUT", 8.0, "Bearish Break of Structure (LH/LL) + FVG"))
+        elif smc_bull:
+            bull += 4.0
+            _tally("CALL")
+            votes.append(IndicatorVote("SMC (Market Structure)", "CALL", 4.0, "Bullish HH/HL structure"))
+        elif smc_bear:
+            bear += 4.0
+            _tally("PUT")
+            votes.append(IndicatorVote("SMC (Market Structure)", "PUT", 4.0, "Bearish LH/LL structure"))
+        else:
+            _tally("NEUTRAL")
+            votes.append(IndicatorVote("SMC (Market Structure)", "NEUTRAL", 0.0, "SMC structure neutral"))
+
     bull = min(100.0, bull)
     bear = min(100.0, bear)
     is_choppy = bb_width_pct < mode_cfg["min_bb_width_pct"]
