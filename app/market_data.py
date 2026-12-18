@@ -128,7 +128,23 @@ def fetch_yahoo_ohlcv(
     for col in ("open", "high", "low", "close"):
         df[col] = df[col].astype(float)
     df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0.0).astype(float)
+    if timeframe.code == "3m":
+        df = _resample_ohlcv(df, "3min")
     return df
+
+
+def _resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
+    """Resample 1-minute OHLCV candles into higher minute intervals such as 3min."""
+    if df.empty:
+        return df
+    res = (
+        df.set_index("timestamp")
+        .resample(rule)
+        .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+        .dropna(subset=["open", "high", "low", "close"])
+        .reset_index()
+    )
+    return res
 
 
 def fetch_binance_ohlcv(
@@ -164,7 +180,10 @@ def fetch_binance_ohlcv(
             "volume": [float(r[5]) for r in rows],
         }
     )
-    return df.reset_index(drop=True)
+    df = df.reset_index(drop=True)
+    if timeframe.code == "3m":
+        df = _resample_ohlcv(df, "3min")
+    return df
 
 
 def fetch_bybit_ohlcv(
@@ -205,7 +224,10 @@ def fetch_bybit_ohlcv(
             "volume": [float(r[5]) for r in rows],
         }
     )
-    return df.reset_index(drop=True)
+    df = df.reset_index(drop=True)
+    if timeframe.code == "3m":
+        df = _resample_ohlcv(df, "3min")
+    return df
 
 
 def fetch_kraken_ohlcv(
@@ -245,7 +267,10 @@ def fetch_kraken_ohlcv(
             "volume": [float(r[6]) for r in rows],
         }
     )
-    return df.reset_index(drop=True)
+    df = df.reset_index(drop=True)
+    if timeframe.code == "3m":
+        df = _resample_ohlcv(df, "3min")
+    return df
 
 
 def _fetch_from_provider(

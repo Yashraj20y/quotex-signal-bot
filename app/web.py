@@ -225,7 +225,7 @@ def create_app(
             except Exception as exc:  # pragma: no cover - defensive runtime guard
                 errors.append({"pair": target_pairs[0], "error": f"Unexpected scan error: {exc}"})
         else:
-            with ThreadPoolExecutor(max_workers=12) as pool:
+            with ThreadPoolExecutor(max_workers=20) as pool:
                 htf_futures = (
                     {p: pool.submit(data_fetcher, p, higher_tf, True) for p in target_pairs}
                     if higher_tf

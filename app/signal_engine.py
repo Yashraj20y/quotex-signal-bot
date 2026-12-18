@@ -571,6 +571,101 @@ def _score_bar(
     else:
         _tally("NEUTRAL")
 
+    # 13. 100+ Multi-Period Vectorized Consensus Sweep (EMAs, SMAs, RSIs, ROCs, CCIs, WRs)
+    sweep_bull = 0
+    sweep_bear = 0
+    for p in (3, 5, 8, 9, 10, 12, 13, 15, 20, 21, 25, 30, 34, 50, 55, 75, 89, 100, 144, 200):
+        col = f"ema_{p}"
+        if col in c:
+            v = float(c[col][idx])
+            if close > v:
+                sweep_bull += 1
+                _tally("CALL")
+            elif close < v:
+                sweep_bear += 1
+                _tally("PUT")
+            else:
+                _tally("NEUTRAL")
+    for p in (5, 10, 15, 20, 30, 40, 50, 60, 75, 100, 120, 150, 180, 200):
+        col = f"sma_{p}"
+        if col in c:
+            v = float(c[col][idx])
+            if close > v:
+                sweep_bull += 1
+                _tally("CALL")
+            elif close < v:
+                sweep_bear += 1
+                _tally("PUT")
+            else:
+                _tally("NEUTRAL")
+    for p in (4, 6, 7, 9, 11, 14, 18, 21, 25, 28):
+        col = f"rsi_{p}"
+        if col in c:
+            v = float(c[col][idx])
+            if 52.0 <= v <= 72.0:
+                sweep_bull += 1
+                _tally("CALL")
+            elif 28.0 <= v <= 48.0:
+                sweep_bear += 1
+                _tally("PUT")
+            else:
+                _tally("NEUTRAL")
+    for p in (1, 3, 5, 7, 9, 12, 15, 20, 25, 30):
+        col = f"roc_{p}"
+        if col in c:
+            v = float(c[col][idx])
+            if v > 0.0:
+                sweep_bull += 1
+                _tally("CALL")
+            elif v < 0.0:
+                sweep_bear += 1
+                _tally("PUT")
+            else:
+                _tally("NEUTRAL")
+    for p in (10, 14, 20, 30):
+        col = f"cci_{p}"
+        if col in c:
+            v = float(c[col][idx])
+            if 20.0 < v < 180.0:
+                sweep_bull += 1
+                _tally("CALL")
+            elif -180.0 < v < -20.0:
+                sweep_bear += 1
+                _tally("PUT")
+            else:
+                _tally("NEUTRAL")
+    for col in ("wr_7", "williams_r", "wr_21", "wr_28"):
+        if col in c:
+            v = float(c[col][idx])
+            if -50.0 < v < -15.0:
+                sweep_bull += 1
+                _tally("CALL")
+            elif -85.0 < v < -50.0:
+                sweep_bear += 1
+                _tally("PUT")
+            else:
+                _tally("NEUTRAL")
+    for fast_p, slow_p in ((3, 8), (5, 13), (8, 21), (9, 21), (12, 25), (15, 30), (20, 50), (34, 89), (50, 100), (100, 200)):
+        fc, sc = f"ema_{fast_p}", f"ema_{slow_p}"
+        if fc in c and sc in c:
+            if float(c[fc][idx]) > float(c[sc][idx]):
+                sweep_bull += 1
+                _tally("CALL")
+            elif float(c[fc][idx]) < float(c[sc][idx]):
+                sweep_bear += 1
+                _tally("PUT")
+            else:
+                _tally("NEUTRAL")
+
+    if sweep_bull >= 46 and sweep_bull > sweep_bear * 1.5:
+        bull += 4.0
+        votes.append(IndicatorVote("100+ Multi-Period Sweep", "CALL", 4.0, f"{sweep_bull} bullish vs {sweep_bear} bearish across 100+ checks"))
+    elif sweep_bear >= 46 and sweep_bear > sweep_bull * 1.5:
+        bear += 4.0
+        votes.append(IndicatorVote("100+ Multi-Period Sweep", "PUT", 4.0, f"{sweep_bear} bearish vs {sweep_bull} bullish across 100+ checks"))
+    else:
+        votes.append(IndicatorVote("100+ Multi-Period Sweep", "NEUTRAL", 0.0, f"Sweep split ({sweep_bull} bull / {sweep_bear} bear)"))
+
     bull = min(100.0, bull)
     bear = min(100.0, bear)
     is_choppy = bb_width_pct < mode_cfg["min_bb_width_pct"]

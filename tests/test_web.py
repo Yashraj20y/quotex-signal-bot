@@ -54,7 +54,7 @@ class TestWebApp(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         payload = res.get_json()
         self.assertGreaterEqual(len(payload["pairs"]), 10)
-        self.assertEqual(len(payload["timeframes"]), 6)
+        self.assertEqual(len(payload["timeframes"]), 7)
 
     def test_api_scan_single_pair(self):
         res = self.client.get("/api/scan?pair=EUR/USD&timeframe=1m&mode=balanced&expiry=1&htf_sync=1&target_time=12:30&tz_offset=-330")
