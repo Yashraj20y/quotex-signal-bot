@@ -287,11 +287,11 @@ def enrich_indicators(df: pd.DataFrame) -> pd.DataFrame:
     high = out["high"]
     low = out["low"]
 
-    # Trend Ribbon (20 EMAs + 14 SMAs + SuperTrend)
-    for period in (3, 5, 8, 9, 10, 12, 13, 15, 20, 21, 25, 30, 34, 50, 55, 75, 89, 100, 144, 200):
+    # Trend Ribbon (EMAs + SMAs + SuperTrend)
+    for period in (5, 9, 13, 21, 34, 50, 100, 200):
         out[f"ema_{period}"] = compute_ema(close, period)
-    for period in (5, 10, 15, 20, 30, 40, 50, 60, 75, 100, 120, 150, 180, 200):
-        out[f"sma_{period}"] = compute_sma(close, period)
+    out["sma_20"] = compute_sma(close, 20)
+    out["sma_50"] = compute_sma(close, 50)
     st_line, st_dir = compute_supertrend(high, low, close)
     out["supertrend"] = st_line
     out["supertrend_dir"] = st_dir
@@ -302,9 +302,10 @@ def enrich_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["plus_di"] = plus_di
     out["minus_di"] = minus_di
 
-    # Multi-period RSI (10 periods) & StochRSI
-    for period in (4, 6, 7, 9, 11, 14, 18, 21, 25, 28):
-        out[f"rsi_{period}"] = compute_rsi(close, period)
+    # Multi-period RSI & StochRSI
+    out["rsi_7"] = compute_rsi(close, 7)
+    out["rsi_14"] = compute_rsi(close, 14)
+    out["rsi_21"] = compute_rsi(close, 21)
     rsi14 = out["rsi_14"]
     rsi_min = rsi14.rolling(14, min_periods=14).min()
     rsi_max = rsi14.rolling(14, min_periods=14).max()
@@ -339,39 +340,12 @@ def enrich_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["stoch_k"] = stoch_k
     out["stoch_d"] = stoch_d
     out["cci_20"] = compute_cci(high, low, close, 20)
-    for period in (10, 14, 30):
-        out[f"cci_{period}"] = compute_cci(high, low, close, period)
     out["williams_r"] = compute_williams_r(high, low, close, 14)
-    for period in (7, 21, 28):
-        out[f"wr_{period}"] = compute_williams_r(high, low, close, period)
     out["roc_9"] = compute_roc(close, 9)
-    for period in (1, 3, 5, 7, 12, 15, 20, 25, 30):
-        out[f"roc_{period}"] = compute_roc(close, period)
     out["ao"] = compute_awesome_oscillator(high, low)
     vol = out["volume"] if "volume" in out.columns else pd.Series(0.0, index=out.index)
     out["mfi_14"] = compute_mfi(high, low, close, vol, 14)
     out["swing_high_20"] = high.shift(1).rolling(window=20, min_periods=5).max().bfill()
     out["swing_low_20"] = low.shift(1).rolling(window=20, min_periods=5).min().bfill()
-
-    # Ichimoku Equilibrium (Tenkan-Sen 9 & Kijun-Sen 26)
-    out["tenkan_9"] = ((high.rolling(9, min_periods=1).max() + low.rolling(9, min_periods=1).min()) / 2.0)
-    out["kijun_26"] = ((high.rolling(26, min_periods=1).max() + low.rolling(26, min_periods=1).min()) / 2.0)
-
-    # Choppiness Index (14) — >61.8 = sideways/ranging, <38.2 = strong trend
-    prev_close = close.shift(1)
-    tr = pd.concat(
-        [
-            high - low,
-            (high - prev_close).abs(),
-            (low - prev_close).abs(),
-        ],
-        axis=1,
-    ).max(axis=1)
-    tr_sum = tr.rolling(14, min_periods=14).sum()
-    hh_14 = high.rolling(14, min_periods=14).max()
-    ll_14 = low.rolling(14, min_periods=14).min()
-    span_14 = (hh_14 - ll_14).replace(0.0, np.nan)
-    chop = 100.0 * np.log10((tr_sum / span_14).clip(lower=1e-9)) / np.log10(14.0)
-    out["chop_14"] = chop.clip(0.0, 100.0).fillna(50.0)
 
     return out

@@ -11,13 +11,7 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 
 from app.config import STRATEGY_MODES
-from app.indicators import (
-    classify_candle_pattern,
-    compute_ema,
-    compute_rsi,
-    compute_supertrend,
-    enrich_indicators,
-)
+from app.indicators import classify_candle_pattern, enrich_indicators
 from app.market_data import MarketSeries
 
 
@@ -93,38 +87,28 @@ def _compute_htf_bias(htf_series: Optional[MarketSeries]) -> tuple[Optional[str]
     if htf_series is None or htf_series.is_stale or len(htf_series.df) < 55:
         return (htf_series.timeframe.code if htf_series else None), None, "Higher-timeframe sync unavailable"
 
-    df = htf_series.df
-    close_s = df["close"]
-    ema_9 = compute_ema(close_s, 9)
-    ema_21 = compute_ema(close_s, 21)
-    ema_50 = compute_ema(close_s, 50)
-    _, st_dir = compute_supertrend(df["high"], df["low"], close_s)
-    rsi_14 = compute_rsi(close_s, 14)
-
-    latest_ts = df["timestamp"].iloc[-1].to_pydatetime()
+    htf_df = enrich_indicators(htf_series.df)
+    latest_ts = htf_df["timestamp"].iloc[-1].to_pydatetime()
     age_s = (htf_series.fetched_at_utc - latest_ts).total_seconds()
-    idx = len(df) - 2 if age_s < htf_series.timeframe.seconds and len(df) >= 62 else len(df) - 1
+    idx = len(htf_df) - 2 if age_s < htf_series.timeframe.seconds and len(htf_df) >= 62 else len(htf_df) - 1
+    r = htf_df.iloc[idx]
 
-    close = float(close_s.iloc[idx])
-    e9 = float(ema_9.iloc[idx])
-    e21 = float(ema_21.iloc[idx])
-    e50 = float(ema_50.iloc[idx])
+    close = float(r["close"])
     bull_pts = 0
     bear_pts = 0
-    if e9 > e21 > e50 and close > e9:
+    if float(r["ema_9"]) > float(r["ema_21"]) > float(r["ema_50"]) and close > float(r["ema_9"]):
         bull_pts += 2
-    elif e9 < e21 < e50 and close < e9:
+    elif float(r["ema_9"]) < float(r["ema_21"]) < float(r["ema_50"]) and close < float(r["ema_9"]):
         bear_pts += 2
 
-    if int(st_dir.iloc[idx]) == 1:
+    if int(r["supertrend_dir"]) == 1:
         bull_pts += 1
     else:
         bear_pts += 1
 
-    r14 = float(rsi_14.iloc[idx])
-    if r14 > 52.0:
+    if float(r["rsi_14"]) > 52.0:
         bull_pts += 1
-    elif r14 < 48.0:
+    elif float(r["rsi_14"]) < 48.0:
         bear_pts += 1
 
     if bull_pts >= 3 and bear_pts == 0:
@@ -140,7 +124,6 @@ def _score_bar(
     mode_cfg: Dict[str, float],
     mode_name: str = "balanced",
     cols: Optional[Dict[str, Any]] = None,
-    collect_votes: bool = True,
 ) -> Dict[str, Any]:
     """Compute multi-category directional scores, individual indicator consensus, and chop state."""
     c = cols if cols is not None else {col: df[col].to_numpy() for col in df.columns}
@@ -508,236 +491,6 @@ def _score_bar(
         bull = min(bull, 45.0)
         bear = min(bear, 45.0)
 
-    # 11b. Williams Fractal + Bollinger Band Merge (non-lookahead 5-bar fractal at idx-2)
-    if idx >= 4:
-        f_idx = idx - 2
-        h_arr = c["high"]
-        l_arr = c["low"]
-        up_frac = (
-            float(h_arr[f_idx]) > float(h_arr[f_idx - 1])
-            and float(h_arr[f_idx]) > float(h_arr[f_idx - 2])
-            and float(h_arr[f_idx]) > float(h_arr[f_idx + 1])
-            and float(h_arr[f_idx]) > float(h_arr[f_idx + 2])
-        )
-        dn_frac = (
-            float(l_arr[f_idx]) < float(l_arr[f_idx - 1])
-            and float(l_arr[f_idx]) < float(l_arr[f_idx - 2])
-            and float(l_arr[f_idx]) < float(l_arr[f_idx + 1])
-            and float(l_arr[f_idx]) < float(l_arr[f_idx + 2])
-        )
-        f_bb_u = float(c["bb_upper"][f_idx])
-        f_bb_l = float(c["bb_lower"][f_idx])
-        if dn_frac and pd.notna(f_bb_l) and float(l_arr[f_idx]) <= f_bb_l:
-            wt = 32.0 if mode_name == "bb_fractal" else 10.0
-            bull += wt
-            _tally("CALL")
-            votes.append(IndicatorVote("BB + Williams Fractal", "CALL", wt, "Lower BB + Bullish Fractal merge"))
-        elif up_frac and pd.notna(f_bb_u) and float(h_arr[f_idx]) >= f_bb_u:
-            wt = 32.0 if mode_name == "bb_fractal" else 10.0
-            bear += wt
-            _tally("PUT")
-            votes.append(IndicatorVote("BB + Williams Fractal", "PUT", wt, "Upper BB + Bearish Fractal merge"))
-
-    # 12. Ichimoku (Tenkan/Kijun) + Double-Band (BB+KC) + Choppiness Regime Confirmation (30+ checks)
-    tenkan = float(c["tenkan_9"][idx]) if "tenkan_9" in c else close
-    kijun = float(c["kijun_26"][idx]) if "kijun_26" in c else close
-    chop = float(c["chop_14"][idx]) if "chop_14" in c else 50.0
-
-    if close > tenkan > kijun:
-        bull += 6.0
-        _tally("CALL")
-        votes.append(IndicatorVote("Ichimoku (Tenkan/Kijun)", "CALL", 6.0, f"Price > Tenkan ({tenkan:.5g}) > Kijun ({kijun:.5g})"))
-    elif close < tenkan < kijun:
-        bear += 6.0
-        _tally("PUT")
-        votes.append(IndicatorVote("Ichimoku (Tenkan/Kijun)", "PUT", 6.0, f"Price < Tenkan ({tenkan:.5g}) < Kijun ({kijun:.5g})"))
-    else:
-        _tally("NEUTRAL")
-        votes.append(IndicatorVote("Ichimoku (Tenkan/Kijun)", "NEUTRAL", 0.0, "Ichimoku equilibrium neutral"))
-
-    kc_lower = float(c["kc_lower"][idx]) if "kc_lower" in c else bb_lower
-    kc_upper = float(c["kc_upper"][idx]) if "kc_upper" in c else bb_upper
-    if mr_bull_bounce and pd.notna(kc_lower) and float(c["low"][idx]) <= kc_lower:
-        bull += 8.0
-        _tally("CALL")
-        votes.append(IndicatorVote("BB + Keltner Double Extreme", "CALL", 8.0, "Pierced both Lower BB & Keltner Channel (strong bounce zone)"))
-    elif mr_bear_bounce and pd.notna(kc_upper) and float(c["high"][idx]) >= kc_upper:
-        bear += 8.0
-        _tally("PUT")
-        votes.append(IndicatorVote("BB + Keltner Double Extreme", "PUT", 8.0, "Pierced both Upper BB & Keltner Channel (strong rejection zone)"))
-    else:
-        _tally("NEUTRAL")
-
-    if chop >= 61.8 and not mr_bull_bounce and not mr_bear_bounce:
-        _tally("NEUTRAL")
-        if mode_name != "reversion":
-            bull = max(0.0, bull - 8.0)
-            bear = max(0.0, bear - 8.0)
-            votes.append(IndicatorVote("Choppiness Index (14)", "NEUTRAL", -8.0, f"Sideways chop regime (CHOP {chop:.1f} >= 61.8) — trend dampened"))
-    elif chop <= 38.2 and adx >= 20.0:
-        if bull > bear:
-            bull += 5.0
-            _tally("CALL")
-            votes.append(IndicatorVote("Choppiness Index (14)", "CALL", 5.0, f"Clean trending regime (CHOP {chop:.1f} <= 38.2)"))
-        elif bear > bull:
-            bear += 5.0
-            _tally("PUT")
-            votes.append(IndicatorVote("Choppiness Index (14)", "PUT", 5.0, f"Clean trending regime (CHOP {chop:.1f} <= 38.2)"))
-        else:
-            _tally("NEUTRAL")
-    else:
-        _tally("NEUTRAL")
-
-    # 13. 100+ Multi-Period Vectorized Consensus Sweep (EMAs, SMAs, RSIs, ROCs, CCIs, WRs)
-    sweep_bull = 0
-    sweep_bear = 0
-    for p in (3, 5, 8, 9, 10, 12, 13, 15, 20, 21, 25, 30, 34, 50, 55, 75, 89, 100, 144, 200):
-        col = f"ema_{p}"
-        if col in c:
-            v = float(c[col][idx])
-            if close > v:
-                sweep_bull += 1
-                _tally("CALL")
-            elif close < v:
-                sweep_bear += 1
-                _tally("PUT")
-            else:
-                _tally("NEUTRAL")
-    for p in (5, 10, 15, 20, 30, 40, 50, 60, 75, 100, 120, 150, 180, 200):
-        col = f"sma_{p}"
-        if col in c:
-            v = float(c[col][idx])
-            if close > v:
-                sweep_bull += 1
-                _tally("CALL")
-            elif close < v:
-                sweep_bear += 1
-                _tally("PUT")
-            else:
-                _tally("NEUTRAL")
-    for p in (4, 6, 7, 9, 11, 14, 18, 21, 25, 28):
-        col = f"rsi_{p}"
-        if col in c:
-            v = float(c[col][idx])
-            if 52.0 <= v <= 72.0:
-                sweep_bull += 1
-                _tally("CALL")
-            elif 28.0 <= v <= 48.0:
-                sweep_bear += 1
-                _tally("PUT")
-            else:
-                _tally("NEUTRAL")
-    for p in (1, 3, 5, 7, 9, 12, 15, 20, 25, 30):
-        col = f"roc_{p}"
-        if col in c:
-            v = float(c[col][idx])
-            if v > 0.0:
-                sweep_bull += 1
-                _tally("CALL")
-            elif v < 0.0:
-                sweep_bear += 1
-                _tally("PUT")
-            else:
-                _tally("NEUTRAL")
-    for p in (10, 14, 20, 30):
-        col = f"cci_{p}"
-        if col in c:
-            v = float(c[col][idx])
-            if 20.0 < v < 180.0:
-                sweep_bull += 1
-                _tally("CALL")
-            elif -180.0 < v < -20.0:
-                sweep_bear += 1
-                _tally("PUT")
-            else:
-                _tally("NEUTRAL")
-    for col in ("wr_7", "williams_r", "wr_21", "wr_28"):
-        if col in c:
-            v = float(c[col][idx])
-            if -50.0 < v < -15.0:
-                sweep_bull += 1
-                _tally("CALL")
-            elif -85.0 < v < -50.0:
-                sweep_bear += 1
-                _tally("PUT")
-            else:
-                _tally("NEUTRAL")
-    for fast_p, slow_p in ((3, 8), (5, 13), (8, 21), (9, 21), (12, 25), (15, 30), (20, 50), (34, 89), (50, 100), (100, 200)):
-        fc, sc = f"ema_{fast_p}", f"ema_{slow_p}"
-        if fc in c and sc in c:
-            if float(c[fc][idx]) > float(c[sc][idx]):
-                sweep_bull += 1
-                _tally("CALL")
-            elif float(c[fc][idx]) < float(c[sc][idx]):
-                sweep_bear += 1
-                _tally("PUT")
-            else:
-                _tally("NEUTRAL")
-
-    if sweep_bull >= 46 and sweep_bull > sweep_bear * 1.5:
-        bull += 4.0
-        votes.append(IndicatorVote("100+ Multi-Period Sweep", "CALL", 4.0, f"{sweep_bull} bullish vs {sweep_bear} bearish across 100+ checks"))
-    elif sweep_bear >= 46 and sweep_bear > sweep_bull * 1.5:
-        bear += 4.0
-        votes.append(IndicatorVote("100+ Multi-Period Sweep", "PUT", 4.0, f"{sweep_bear} bearish vs {sweep_bull} bullish across 100+ checks"))
-    else:
-        votes.append(IndicatorVote("100+ Multi-Period Sweep", "NEUTRAL", 0.0, f"Sweep split ({sweep_bull} bull / {sweep_bear} bear)"))
-
-    # 14. Smart Money Concepts (SMC): Non-lookahead Swing Structure (BOS) & Fair Value Gap (FVG)
-    if idx >= 12:
-        h_arr = c["high"]
-        l_arr = c["low"]
-        # Confirmed non-lookahead 3-bar pivot highs/lows in recent window
-        swing_hi_vals = []
-        swing_lo_vals = []
-        for k in range(max(3, idx - 25), idx - 2):
-            if (
-                float(h_arr[k]) > float(h_arr[k - 1])
-                and float(h_arr[k]) > float(h_arr[k - 2])
-                and float(h_arr[k]) > float(h_arr[k + 1])
-                and float(h_arr[k]) > float(h_arr[k + 2])
-            ):
-                swing_hi_vals.append(float(h_arr[k]))
-            if (
-                float(l_arr[k]) < float(l_arr[k - 1])
-                and float(l_arr[k]) < float(l_arr[k - 2])
-                and float(l_arr[k]) < float(l_arr[k + 1])
-                and float(l_arr[k]) < float(l_arr[k + 2])
-            ):
-                swing_lo_vals.append(float(l_arr[k]))
-
-        smc_bull = False
-        smc_bear = False
-        if len(swing_hi_vals) >= 2 and len(swing_lo_vals) >= 2:
-            if swing_hi_vals[-1] > swing_hi_vals[-2] and swing_lo_vals[-1] > swing_lo_vals[-2]:
-                smc_bull = True
-            elif swing_hi_vals[-1] < swing_hi_vals[-2] and swing_lo_vals[-1] < swing_lo_vals[-2]:
-                smc_bear = True
-
-        # Fair Value Gap (3-bar imbalance)
-        fvg_bull = float(l_arr[idx]) > float(h_arr[idx - 2])
-        fvg_bear = float(h_arr[idx]) < float(l_arr[idx - 2])
-
-        if smc_bull and (fvg_bull or close > swing_hi_vals[-1]):
-            bull += 8.0
-            _tally("CALL")
-            votes.append(IndicatorVote("SMC (BOS + FVG)", "CALL", 8.0, "Bullish Break of Structure (HH/HL) + FVG"))
-        elif smc_bear and (fvg_bear or close < swing_lo_vals[-1]):
-            bear += 8.0
-            _tally("PUT")
-            votes.append(IndicatorVote("SMC (BOS + FVG)", "PUT", 8.0, "Bearish Break of Structure (LH/LL) + FVG"))
-        elif smc_bull:
-            bull += 4.0
-            _tally("CALL")
-            votes.append(IndicatorVote("SMC (Market Structure)", "CALL", 4.0, "Bullish HH/HL structure"))
-        elif smc_bear:
-            bear += 4.0
-            _tally("PUT")
-            votes.append(IndicatorVote("SMC (Market Structure)", "PUT", 4.0, "Bearish LH/LL structure"))
-        else:
-            _tally("NEUTRAL")
-            votes.append(IndicatorVote("SMC (Market Structure)", "NEUTRAL", 0.0, "SMC structure neutral"))
-
     bull = min(100.0, bull)
     bear = min(100.0, bear)
     is_choppy = bb_width_pct < mode_cfg["min_bb_width_pct"]
@@ -792,7 +545,7 @@ def run_backtest(
     tested_bars = last_entry_idx - start_idx + 1
 
     for idx in range(start_idx, last_entry_idx + 1):
-        res = _score_bar(enriched_df, idx, mode_cfg, mode_name=mode_name, cols=c, collect_votes=False)
+        res = _score_bar(enriched_df, idx, mode_cfg, mode_name=mode_name, cols=c)
         sig = res["signal"]
         if sig == "WAIT":
             continue
@@ -976,7 +729,7 @@ def analyze_market_series(
                 bull_s = min(100.0, bull_s + 6.0)
                 scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "CALL", 6.0, htf_detail))
             else:
-                bear_s = max(0.0, bear_s - (16.0 if mode in ("strict", "sniper") else 8.0))
+                bear_s = max(0.0, bear_s - (14.0 if mode == "strict" else 8.0))
                 scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "CALL", -8.0, f"Conflicts with {htf_detail}"))
         else:
             scored["indicator_consensus"]["total_checked"] += 1
@@ -985,7 +738,7 @@ def analyze_market_series(
                 bear_s = min(100.0, bear_s + 6.0)
                 scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "PUT", 6.0, htf_detail))
             else:
-                bull_s = max(0.0, bull_s - (16.0 if mode in ("strict", "sniper") else 8.0))
+                bull_s = max(0.0, bull_s - (14.0 if mode == "strict" else 8.0))
                 scored["votes"].append(IndicatorVote(f"HTF Sync ({htf_tf})", "PUT", -8.0, f"Conflicts with {htf_detail}"))
 
         scored["bull_score"] = round(bull_s, 1)
@@ -1018,25 +771,7 @@ def analyze_market_series(
     signal_grade = "WAIT"
     edge_note = ""
     if scored["signal"] != "WAIT":
-        if mode == "sniper":
-            cons = scored["indicator_consensus"]
-            same_votes = cons["call_votes"] if scored["signal"] == "CALL" else cons["put_votes"]
-            if htf_bias not in (None, "NEUTRAL", scored["signal"]):
-                scored["signal"] = "WAIT"
-                signal_grade = "WAIT"
-                edge_note = f"Sniper gate: conflicts with higher timeframe ({htf_tf} {htf_bias})."
-            elif decided >= 5 and (wr is None or wr < 50.0):
-                scored["signal"] = "WAIT"
-                signal_grade = "WAIT"
-                edge_note = f"Sniper gate: requires >=50% backtest win rate (got {wr if wr is not None else 'N/A'}% over {decided} trades)."
-            elif same_votes < 11:
-                scored["signal"] = "WAIT"
-                signal_grade = "WAIT"
-                edge_note = f"Sniper gate: needs >=11 agreeing indicators (got {same_votes})."
-            else:
-                signal_grade = "GRADE A+" if (wr is not None and wr >= 55.0 and scored["confidence"] >= 72.0) else "GRADE A"
-                edge_note = f" Sniper {signal_grade} ({wr if wr is not None else 'N/A'}% win rate over {decided} trades)."
-        elif decided >= 10 and wr is not None and wr < 45.0:
+        if decided >= 10 and wr is not None and wr < 45.0:
             scored["confidence"] = round(min(scored["confidence"], wr + 10.0), 1)
             if mode == "strict":
                 scored["signal"] = "WAIT"
@@ -1065,23 +800,10 @@ def analyze_market_series(
     candle_time_utc = eval_row["timestamp"].to_pydatetime().isoformat()
     latest_time_utc = latest_row["timestamp"].to_pydatetime().isoformat()
 
-    recent_start = max(0, eval_idx - 29)
-    recent_slice = enriched.iloc[recent_start : eval_idx + 1]
-    flat_recent = int((recent_slice["high"] == recent_slice["low"]).sum())
-    is_wickless_feed = len(recent_slice) >= 20 and flat_recent >= int(0.75 * len(recent_slice))
-
     if series.is_stale:
         scored["signal"] = "WAIT"
         signal_grade = "WAIT"
         summary_reason = f"Stale feed (no live trade signal): {series.stale_reason}"
-    elif is_wickless_feed:
-        scored["signal"] = "WAIT"
-        scored["confidence"] = round(min(scored["confidence"], 50.0), 1)
-        signal_grade = "WAIT"
-        summary_reason = (
-            f"Wickless/flat {series.timeframe.code} feed ({flat_recent}/{len(recent_slice)} flat bars from "
-            f"{series.pair.provider}). Switch to 5m or use real-OHLC pairs (Gold/Crypto/JPY/CAD)."
-        )
     elif target_projection and target_projection["mode"] == "too_far":
         signal_grade = "WAIT"
         summary_reason = target_projection["note"]
