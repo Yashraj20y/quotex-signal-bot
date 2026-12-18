@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from datetime import datetime, timezone
 import hmac
 import os
@@ -13,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional
 from flask import Flask, jsonify, redirect, render_template, request, session, url_for
 
 from app.config import PAIRS, STRATEGY_MODES, TIMEFRAMES
-from app.market_data import MarketDataError, MarketSeries, fetch_market_series
+from app.market_data import MarketDataError, MarketSeries, _resample_ohlcv, fetch_market_series
 from app.notifier import send_telegram_alert
 from app.signal_engine import analyze_market_series, parse_target_hhmm
 
@@ -196,10 +197,15 @@ def create_app(
                 except Exception:
                     htf_series = None
             elif higher_tf:
-                try:
-                    htf_series = data_fetcher(pair_name, higher_tf, True)
-                except Exception:
-                    htf_series = None
+                if timeframe == "1m" and higher_tf == "5m" and len(series.df) >= 280:
+                    htf_df = _resample_ohlcv(series.df, "5min")
+                    if len(htf_df) >= 55:
+                        htf_series = replace(series, timeframe=TIMEFRAMES["5m"], df=htf_df)
+                if htf_series is None:
+                    try:
+                        htf_series = data_fetcher(pair_name, higher_tf, True)
+                    except Exception:
+                        htf_series = None
             analysis = analyze_market_series(
                 series,
                 mode=mode,
@@ -225,10 +231,11 @@ def create_app(
             except Exception as exc:  # pragma: no cover - defensive runtime guard
                 errors.append({"pair": target_pairs[0], "error": f"Unexpected scan error: {exc}"})
         else:
+            use_local_htf = timeframe == "1m" and higher_tf == "5m"
             with ThreadPoolExecutor(max_workers=20) as pool:
                 htf_futures = (
                     {p: pool.submit(data_fetcher, p, higher_tf, True) for p in target_pairs}
-                    if higher_tf
+                    if (higher_tf and not use_local_htf)
                     else {}
                 )
                 futures = {pool.submit(_scan_one, p, htf_futures.get(p)): p for p in target_pairs}

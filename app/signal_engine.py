@@ -11,7 +11,13 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 
 from app.config import STRATEGY_MODES
-from app.indicators import classify_candle_pattern, enrich_indicators
+from app.indicators import (
+    classify_candle_pattern,
+    compute_ema,
+    compute_rsi,
+    compute_supertrend,
+    enrich_indicators,
+)
 from app.market_data import MarketSeries
 
 
@@ -87,28 +93,38 @@ def _compute_htf_bias(htf_series: Optional[MarketSeries]) -> tuple[Optional[str]
     if htf_series is None or htf_series.is_stale or len(htf_series.df) < 55:
         return (htf_series.timeframe.code if htf_series else None), None, "Higher-timeframe sync unavailable"
 
-    htf_df = enrich_indicators(htf_series.df)
-    latest_ts = htf_df["timestamp"].iloc[-1].to_pydatetime()
-    age_s = (htf_series.fetched_at_utc - latest_ts).total_seconds()
-    idx = len(htf_df) - 2 if age_s < htf_series.timeframe.seconds and len(htf_df) >= 62 else len(htf_df) - 1
-    r = htf_df.iloc[idx]
+    df = htf_series.df
+    close_s = df["close"]
+    ema_9 = compute_ema(close_s, 9)
+    ema_21 = compute_ema(close_s, 21)
+    ema_50 = compute_ema(close_s, 50)
+    _, st_dir = compute_supertrend(df["high"], df["low"], close_s)
+    rsi_14 = compute_rsi(close_s, 14)
 
-    close = float(r["close"])
+    latest_ts = df["timestamp"].iloc[-1].to_pydatetime()
+    age_s = (htf_series.fetched_at_utc - latest_ts).total_seconds()
+    idx = len(df) - 2 if age_s < htf_series.timeframe.seconds and len(df) >= 62 else len(df) - 1
+
+    close = float(close_s.iloc[idx])
+    e9 = float(ema_9.iloc[idx])
+    e21 = float(ema_21.iloc[idx])
+    e50 = float(ema_50.iloc[idx])
     bull_pts = 0
     bear_pts = 0
-    if float(r["ema_9"]) > float(r["ema_21"]) > float(r["ema_50"]) and close > float(r["ema_9"]):
+    if e9 > e21 > e50 and close > e9:
         bull_pts += 2
-    elif float(r["ema_9"]) < float(r["ema_21"]) < float(r["ema_50"]) and close < float(r["ema_9"]):
+    elif e9 < e21 < e50 and close < e9:
         bear_pts += 2
 
-    if int(r["supertrend_dir"]) == 1:
+    if int(st_dir.iloc[idx]) == 1:
         bull_pts += 1
     else:
         bear_pts += 1
 
-    if float(r["rsi_14"]) > 52.0:
+    r14 = float(rsi_14.iloc[idx])
+    if r14 > 52.0:
         bull_pts += 1
-    elif float(r["rsi_14"]) < 48.0:
+    elif r14 < 48.0:
         bear_pts += 1
 
     if bull_pts >= 3 and bear_pts == 0:
@@ -124,6 +140,7 @@ def _score_bar(
     mode_cfg: Dict[str, float],
     mode_name: str = "balanced",
     cols: Optional[Dict[str, Any]] = None,
+    collect_votes: bool = True,
 ) -> Dict[str, Any]:
     """Compute multi-category directional scores, individual indicator consensus, and chop state."""
     c = cols if cols is not None else {col: df[col].to_numpy() for col in df.columns}
@@ -720,7 +737,7 @@ def run_backtest(
     tested_bars = last_entry_idx - start_idx + 1
 
     for idx in range(start_idx, last_entry_idx + 1):
-        res = _score_bar(enriched_df, idx, mode_cfg, mode_name=mode_name, cols=c)
+        res = _score_bar(enriched_df, idx, mode_cfg, mode_name=mode_name, cols=c, collect_votes=False)
         sig = res["signal"]
         if sig == "WAIT":
             continue
